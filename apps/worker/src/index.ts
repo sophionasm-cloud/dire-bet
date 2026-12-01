@@ -8,6 +8,8 @@ import { isMarketplaceGame } from './marketplace';
 import { addisWeekStart } from './agent-report';
 import { freePlayEligibilityError, moneyActivationRecorded, moneyEligibilityError } from './activation';
 import { verifyDepositTransaction } from './bank-verifier';
+import { telegramApi } from './telegram';
+import { scheduleMoneyRequestNotification } from './money-notifications';
 export { moneyActivationRecorded } from './activation';
 
 interface Env {
@@ -28,6 +30,7 @@ interface Env {
   SESSION_SECRET?: string;
   SETUP_KEY?: string;
   SUPER_ADMIN_TELEGRAM_ID?: string;
+  NOTIFY_CHAT_IDS?: string;
 }
 
 const enc = new TextEncoder();
@@ -842,18 +845,6 @@ async function serveUserAvatar(userId: number, env: Env): Promise<Response> {
   return new Response(null, { status: 404, headers: { 'Cache-Control': 'public, max-age=300' } });
 }
 
-async function telegramApi<T>(token: string, method: string, body: unknown): Promise<T> {
-  const response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  if (!response.ok) throw new Error('Telegram request failed');
-  const result = await response.json() as { ok?: boolean; result?: T };
-  if (!result.ok) throw new Error('Telegram request rejected');
-  return result.result as T;
-}
-
 type BotLanguage = 'en' | 'am' | 'so' | 'om';
 
 const botLanguages = new Set<string>(['en', 'am', 'so', 'om']);
@@ -1601,7 +1592,7 @@ async function playerWalletRequests(env: Env, userId: number): Promise<Response>
   });
 }
 
-async function createRealDeposit(request: Request, env: Env, userId: number): Promise<Response> {
+async function createRealDeposit(request: Request, env: Env, userId: number, ctx?: ExecutionContext): Promise<Response> {
   if (!sameOrigin(request)) return json({ error: 'Origin rejected' }, 403);
   const mode = await walletMode(env);
   if (!mode) return json({ error: 'Deposits are unavailable until required approvals are recorded.' }, 403);
@@ -1675,10 +1666,11 @@ async function createRealDeposit(request: Request, env: Env, userId: number): Pr
   }
   try { await env.DB.batch(statements); }
   catch { return json({ error: 'That request could not be saved. Check whether its payment SMS was already used.' }, 409); }
+  scheduleMoneyRequestNotification(ctx, env, { type: 'deposit', amount, requestId: id });
   return json({ requestId: id, status: verification.autoApprove ? 'approved' : 'pending', verified: verification.autoApprove, autoApproved: verification.autoApprove, simulationOnly: mode === 'simulation' }, 201);
 }
 
-async function createRealWithdrawal(request: Request, env: Env, userId: number): Promise<Response> {
+async function createRealWithdrawal(request: Request, env: Env, userId: number, ctx?: ExecutionContext): Promise<Response> {
   if (!sameOrigin(request)) return json({ error: 'Origin rejected' }, 403);
   const mode = await walletMode(env);
   if (!mode) return json({ error: 'Withdrawals are unavailable until required approvals are recorded.' }, 403);
@@ -1715,6 +1707,7 @@ async function createRealWithdrawal(request: Request, env: Env, userId: number):
       VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`)
       .bind(id, userId, walletKind, simulationOnly, amount * 100, provider, idempotencyKey, phoneCiphertext, nameCiphertext).run();
   } catch { return json({ error: 'The request could not be saved. Check the available wallet balance and try again.' }, 409); }
+  scheduleMoneyRequestNotification(ctx, env, { type: 'withdraw', amount, requestId: id });
   return json({ requestId: id, status: 'pending', simulationOnly: mode === 'simulation' }, 201);
 }
 
@@ -1961,7 +1954,7 @@ async function agentDashboard(env: Env, userId: number): Promise<Response> {
     referrals: referrals.results.map((row) => ({ name: row.web_username || (row.username ? `@${row.username}` : row.first_name), joinedAt: row.created_at })) });
 }
 
-async function handleWalletAndStaff(request: Request, env: Env): Promise<Response | null> {
+async function handleWalletAndStaff(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response | null> {
   const url = new URL(request.url);
   if (url.pathname === '/api/wallet/settings' && request.method === 'GET') return publicPaymentSettings(env);
   if (url.pathname.startsWith('/api/wallet/')) {
@@ -1969,8 +1962,8 @@ async function handleWalletAndStaff(request: Request, env: Env): Promise<Respons
     if (!userId) return json({ error: 'Sign in through Telegram or your web account to continue.' }, 401);
     if (url.pathname === '/api/wallet/balance' && request.method === 'GET') return playerWalletBalance(env, userId);
     if (url.pathname === '/api/wallet/requests' && request.method === 'GET') return playerWalletRequests(env, userId);
-    if (url.pathname === '/api/wallet/deposits' && request.method === 'POST') return createRealDeposit(request, env, userId);
-    if (url.pathname === '/api/wallet/withdrawals' && request.method === 'POST') return createRealWithdrawal(request, env, userId);
+    if (url.pathname === '/api/wallet/deposits' && request.method === 'POST') return createRealDeposit(request, env, userId, ctx);
+    if (url.pathname === '/api/wallet/withdrawals' && request.method === 'POST') return createRealWithdrawal(request, env, userId, ctx);
   }
   if (url.pathname === '/api/referrals/claim' && request.method === 'POST') {
     const userId = await readSession(request, env.SESSION_SECRET);
@@ -2071,7 +2064,7 @@ async function handleRequest(request: Request, env: Env, ctx?: ExecutionContext)
       EXISTS(SELECT 1 FROM user_contacts WHERE user_id = users.id) AS phone_shared FROM users WHERE id = ?`).bind(id).first<{ id: number; first_name: string; web_username: string | null; language: string; phone_shared: number }>();
     return user ? json({ user: { displayName: user.web_username || user.first_name, webUsername: user.web_username, phoneShared: user.phone_shared === 1, telegramLinked: true, language: user.language, avatarUrl: `/api/avatar/${user.id}` } }) : json({ error: 'Session is no longer valid' }, 401);
   }
-  const walletStaffResponse = await handleWalletAndStaff(request, env);
+  const walletStaffResponse = await handleWalletAndStaff(request, env, ctx);
   if (walletStaffResponse) return walletStaffResponse;
   const publicMarketplaceResponse = await handlePublicMarketplace(request, env, ctx);
   if (publicMarketplaceResponse) return publicMarketplaceResponse;
