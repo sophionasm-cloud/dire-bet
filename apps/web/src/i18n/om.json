@@ -363,5 +363,15 @@
   "forfeitExitTitle": "Tapha dhiisuu?",
   "forfeitExitConfirm": "Tapha adeemsarra jiru keessaa ba'uun akka mo'amuutti lakkaa'ama. Dhuguma ba'uu barbaadduu?",
   "forfeitAndExit": "Of kennitee ba'i",
-  "stayInGame": "Tapharratti hafi"
+  "stayInGame": "Tapharratti hafi",
+  "notifications": "Notifications",
+  "homeLudoLine1": "Roll the dice,",
+  "homeLudoLine2": "race to victory",
+  "filterAll": "All",
+  "homePlayAgain": "Play again",
+  "gameEthiopian41": "Ethiopian 41",
+  "langShortAm": "አማ",
+  "langShortEn": "EN",
+  "langShortSo": "SO",
+  "langShortOm": "OM"
 }

@@ -10,7 +10,6 @@ import PublicRoomLobby, { type RoomAlertPrefs } from './games/PublicRoomLobby';
 import { PlayerAvatar } from './games/PlayerAvatar';
 import type { MarketplaceRoom } from './games/marketplaceTypes';
 import WalletApp from './wallet/WalletApp';
-import DashboardWalletCard from './DashboardWalletCard';
 import WalletBalancePill from './WalletBalancePill';
 import { clearAuth, installAuthFetch, isSignedOut, onAuthChange, readAccessToken, readRefreshToken, refreshSession, storeAuth } from './authClient';
 
@@ -44,14 +43,15 @@ function readStoredRoomAlerts(): RoomAlertPrefs {
 }
 
 const languageCodes: Record<Language, string> = { en: 'EN', am: 'AM', so: 'SO', om: 'OM' };
-type PromoAction = 'browse' | 'ludo' | 'xo';
-type PromoSlide = { id: string; image: string; alt: string; kicker: string; titleKey: TranslationKey; copyKey: TranslationKey; ctaKey: TranslationKey; action: PromoAction };
-const promoSlides: PromoSlide[] = [
-  { id: 'ludo', image: '/promotions/dash-ludo.webp', alt: 'Ludo board with colorful tokens and rolling dice', kicker: 'LUDO', titleKey: 'promoLudoTitle', copyKey: 'promoLudoCopy', ctaKey: 'promoLudoCta', action: 'ludo' },
-  { id: 'xo', image: '/promotions/dash-xo.webp', alt: 'Two rivals facing off over a glowing XO grid', kicker: 'XO DUEL', titleKey: 'promoXoTitle', copyKey: 'promoXoCopy', ctaKey: 'promoXoCta', action: 'xo' },
-  { id: 'checkers', image: '/promotions/dash-checkers.webp', alt: 'Black and white checkers on a wooden board', kicker: 'CHECKERS', titleKey: 'promoCheckersTitle', copyKey: 'promoCheckersCopy', ctaKey: 'promoCheckersCta', action: 'browse' },
-  { id: 'more', image: '/promotions/dash-more.webp', alt: 'Golden trophy celebrating a Dire Bet win', kicker: 'DIRE BET', titleKey: 'promoMoreTitle', copyKey: 'promoMoreCopy', ctaKey: 'promoMoreCta', action: 'browse' },
+type HomeFilter = { value: Category; labelKey: TranslationKey };
+const homeFilters: HomeFilter[] = [
+  { value: 'all', labelKey: 'filterAll' },
+  { value: 'board', labelKey: 'categoryBoard' },
+  { value: 'cards', labelKey: 'categoryCards' },
+  { value: 'quick', labelKey: 'categoryQuick' },
 ];
+const languageCodeKeys: Record<Language, TranslationKey> = { en: 'langShortEn', am: 'langShortAm', so: 'langShortSo', om: 'langShortOm' };
+const gameCategoryKeys: Record<'board' | 'cards' | 'quick', TranslationKey> = { board: 'categoryBoard', cards: 'categoryCards', quick: 'categoryQuick' };
 function Icon({ name, size = 20 }: { name: string; size?: number }) {
   const common = { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, 'aria-hidden': true as const };
   const paths: Record<string, ReactNode> = {
@@ -64,6 +64,8 @@ function Icon({ name, size = 20 }: { name: string; size?: number }) {
     bell: <><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></>,
     close: <><path d="m6 6 12 12M18 6 6 18"/></>,
     chevron: <path d="m9 18 6-6-6-6"/>,
+    chevronDown: <path d="m6 9 6 6 6-6"/>,
+    plus: <path d="M12 5v14M5 12h14"/>,
     person: <><circle cx="12" cy="8" r="3.2"/><path d="M5 20a7 7 0 0 1 14 0"/></>,
     question: <><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.6 2.6 0 1 1 4.7 1.5c-1.2 1.1-2.2 1.6-2.2 3.1M12 17.5h.01"/></>,
     back: <><path d="m14 5-7 7 7 7M7 12h13"/></>,
@@ -103,8 +105,6 @@ function App() {
   const [category, setCategory] = useState<Category>('all');
   const [selected, setSelected] = useState<Game | null>(null);
   const [lobbyGameId, setLobbyGameId] = useState<GameId>('ludo');
-  const [banner, setBanner] = useState(0);
-  const [bannerPaused, setBannerPaused] = useState(false);
   const [round, setRound] = useState(0);
   const [recent, setRecent] = useState<string[]>(() => JSON.parse(localStorage.getItem('direbet.recent') || '[]') as string[]);
   const [reduceEffects, setReduceEffects] = useState(() => localStorage.getItem('direbet.reduceEffects') === 'true');
@@ -132,9 +132,7 @@ function App() {
   const [activeRoomAlert, setActiveRoomAlert] = useState<RoomAlertItem | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
   const [accountAvatarUrl, setAccountAvatarUrl] = useState<string | null>(null);
-  const promoTouchStart = useRef<{ x: number; y: number } | null>(null);
   const privateInviteAttempt = useRef('');
-  const bannerResume = useRef(0);
   const profileRef = useRef<HTMLDivElement | null>(null);
   const t = useCallback((key: TranslationKey) => translate(language, key), [language]);
   const telegramAuthPending = Boolean(telegramMiniApp && !sessionToken && !telegramAuthError);
@@ -143,6 +141,7 @@ function App() {
   const prevEligibleCountRef = useRef(0);
   const lastManyRoomsAlertAtRef = useRef(0);
   const isPlayingGame = page === 'online' || page === 'ludo' || page === 'checkers' || page === 'poker' || page === 'xo';
+  const hasRoomAlerts = Boolean(activeRoomAlert) || queuedRoomAlerts.length > 0;
 
   const dispatchRoomAlert = useCallback((item: RoomAlertItem) => {
     if (isPlayingGame) {
@@ -306,8 +305,6 @@ function App() {
     };
   }, [profileOpen]);
 
-  useEffect(() => () => window.clearTimeout(bannerResume.current), []);
-
   useEffect(() => {
     const check = () => {
       if (!readRefreshToken()) return;
@@ -434,23 +431,13 @@ function App() {
     return () => window.Telegram?.WebApp?.BackButton?.offClick(back);
   }, [page]);
 
-  useEffect(() => {
-    if (page !== 'home' || reduceEffects || bannerPaused) return;
-    let timer = 0;
-    const stop = () => { if (timer) window.clearInterval(timer); timer = 0; };
-    const start = () => {
-      stop();
-      if (!document.hidden) timer = window.setInterval(() => setBanner((current) => (current + 1) % promoSlides.length), 6000);
-    };
-    const onVisibilityChange = () => document.hidden ? stop() : start();
-    start();
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    return () => { stop(); document.removeEventListener('visibilitychange', onVisibilityChange); };
-  }, [page, reduceEffects, bannerPaused]);
 
   const filteredGames = useMemo(() => PUBLIC_GAMES.filter((game) => {
     return category === 'all' || game.category === category;
   }), [category]);
+  const gridGames = filteredGames.filter((game) => game.availability !== 'unavailable');
+  const soonGames = filteredGames.filter((game) => game.availability === 'unavailable');
+  const recentGame = useMemo(() => PUBLIC_GAMES.find((game) => game.id === recent[0]) ?? null, [recent]);
 
   const openXo = () => {
     setSelected(null); setXo(initXO()); setRound(0); setPage('xo');
@@ -469,22 +456,15 @@ function App() {
     setLobbyGameId(game.id);
     setPage('lobby');
   };
-  const holdBanner = () => {
-    setBannerPaused(true);
-    window.clearTimeout(bannerResume.current);
-    bannerResume.current = window.setTimeout(() => setBannerPaused(false), 7000);
-  };
   const closeProfile = () => setProfileOpen(false);
-  const scrollToGames = () => {
-    document.getElementById('choose-game')?.scrollIntoView({ behavior: reduceEffects ? 'auto' : 'smooth', block: 'start' });
-  };
-  const runPromoAction = (action: PromoAction) => {
-    holdBanner();
-    if (action === 'browse') { scrollToGames(); return; }
-    setSelected(null);
-    setLobbyGameId(action);
-    setPage('lobby');
+  const openLudoLobby = () => {
+    setSelected(null); setLobbyGameId('ludo'); setPage('lobby');
     window.Telegram?.WebApp?.HapticFeedback?.impactOccurred('light');
+  };
+  const replayGame = (game: Game) => {
+    if (game.id === 'xo') { openXo(); return; }
+    if (game.availability === 'playable') { openPractice(game.id as GameId); return; }
+    selectGame(game);
   };
   const quickMove = (index: number) => {
     if (xo.turn !== 'X' || xo.winner || xo.board[index]) return;
@@ -573,109 +553,87 @@ function App() {
     ? account ? (account.phoneShared ? t('contactLinked') : t('contactNotLinked')) : t('onlineConnecting')
     : t('guestPlayer');
 
-  return <main className="player-shell">
-    {page === 'home' ? <header className="dash-topbar">
-      <button type="button" className="dash-icon-btn" onClick={() => setOverlay('menu')} aria-label={t('menu')}><Icon name="menu" size={20}/></button>
-      <a className="dash-wordmark" href="/" onClick={(e) => { e.preventDefault(); nav('home'); }} aria-label="DIRE BET home"><span>DIRE</span><b>BET</b><i>✦</i></a>
-      <div className="dash-top-actions">
-        <button type="button" className="dash-icon-btn bell-button" onClick={() => setOverlay('notifications')} aria-label={t('matches')}><Icon name="bell" size={18}/><span className="notification-dot"/></button>
-        <div className="dash-profile" ref={profileRef}>
-          <button type="button" className="dash-avatar" aria-expanded={profileOpen} aria-haspopup="menu" aria-label={t('profile')} onClick={() => setProfileOpen((open) => !open)}>
-            <PlayerAvatar src={resolvedAvatarSrc} fallbackSrc={resolvedAvatarFallbackSrc} fallback={avatarInitial} />
-            <i className="dash-avatar-dot" aria-hidden="true"/>
-          </button>
-          {profileOpen && <div className="dash-profile-menu" role="menu" aria-label={t('profile')}>
-            <div className="dash-profile-head">
-              <span className="dash-avatar dash-avatar-lg" aria-hidden="true"><PlayerAvatar src={resolvedAvatarSrc} fallbackSrc={resolvedAvatarFallbackSrc} fallback={avatarInitial} /></span>
-              <div className="dash-profile-copy"><strong>{displayName}</strong><span>{accountStatus}</span></div>
-            </div>
-            <div className="dash-profile-divider" aria-hidden="true"/>
-            <button type="button" className="dash-profile-row" role="menuitem" onClick={() => { closeProfile(); nav('account'); }}>
-              <span className="dash-profile-row-icon"><Icon name="person" size={17}/></span>
-              <span className="dash-profile-row-copy"><strong>{t('profile')}</strong><small>{t('playerProfile')}</small></span>
-              <Icon name="chevron" size={15}/>
-            </button>
-            <button type="button" className="dash-profile-row" role="menuitem" onClick={() => { closeProfile(); nav('wallet'); }}>
-              <span className="dash-profile-row-icon wallet"><Icon name="wallet" size={17}/></span>
-              <span className="dash-profile-row-copy"><strong>{t('wallet')}</strong><small>{t('availableBalance')}</small></span>
-              <Icon name="chevron" size={15}/>
-            </button>
-            <button type="button" className="dash-profile-row" role="menuitem" onClick={() => { closeProfile(); nav('matches'); }}>
-              <span className="dash-profile-row-icon"><Icon name="matches" size={17}/></span>
-              <span className="dash-profile-row-copy"><strong>{t('activityHistory')}</strong><small>{t('transactionHistory')}</small></span>
-              <Icon name="chevron" size={15}/>
-            </button>
-            <button type="button" className="dash-profile-row" role="menuitem" onClick={() => { closeProfile(); nav('menu'); }}>
-              <span className="dash-profile-row-icon"><Icon name="settings" size={17}/></span>
-              <span className="dash-profile-row-copy"><strong>{t('settings')}</strong><small>{languageNames[language]}</small></span>
-              <Icon name="chevron" size={15}/>
-            </button>
-            <button type="button" className="dash-profile-row" role="menuitem" onClick={() => { closeProfile(); setOverlay('support'); }}>
-              <span className="dash-profile-row-icon"><Icon name="question" size={17}/></span>
-              <span className="dash-profile-row-copy"><strong>{t('helpSupport')}</strong><small>{t('support')}</small></span>
-              <Icon name="chevron" size={15}/>
-            </button>
-            <div className="dash-profile-divider" aria-hidden="true"/>
-            <button type="button" className={`dash-profile-row ${sessionToken ? 'danger' : 'signin'}`} role="menuitem" onClick={() => { closeProfile(); if (sessionToken) void signOutWeb(); else nav('login'); }}>
-              <span className="dash-profile-row-icon"><Icon name={sessionToken ? 'logout' : 'person'} size={17}/></span>
-              <span className="dash-profile-row-copy"><strong>{sessionToken ? t('logout') : t('signIn')}</strong><small>{sessionToken ? t('account') : t('webLogin')}</small></span>
-              <Icon name="chevron" size={15}/>
-            </button>
-          </div>}
-        </div>
+  return <main className={`player-shell${page === 'home' ? ' home-shell' : ''}`}>
+    {page === 'home' && <header className="home-topbar">
+      <a className="home-wordmark" href="/" onClick={(event) => { event.preventDefault(); nav('home'); }} aria-label="DIRE BET home">
+        <span>DIRE BET</span>
+        <svg className="home-wordmark-star" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M6 .6c.28 2.9 2.5 5.12 5.4 5.4-2.9.28-5.12 2.5-5.4 5.4-.28-2.9-2.5-5.12-5.4-5.4C3.5 5.72 5.72 3.5 6 .6Z" fill="currentColor"/></svg>
+      </a>
+      <div className="home-topbar-actions">
+        <button type="button" className="home-lang-chip" onClick={() => setOverlay('language')} aria-label={t('language')}>
+          <span>{t(languageCodeKeys[language])}</span>
+          <Icon name="chevronDown" size={14}/>
+        </button>
+        <WalletBalancePill
+          variant="home"
+          token={sessionToken}
+          pending={telegramAuthPending}
+          walletLabel={t('wallet')}
+          depositLabel={t('deposit')}
+          onOpen={() => nav('wallet')}
+          onAdd={() => { setWalletInitialView('deposit'); nav('wallet'); }}
+        />
+        <button type="button" className="home-bell" onClick={() => setOverlay('notifications')} aria-label={t('notifications')}>
+          <Icon name="bell" size={20}/>
+          {hasRoomAlerts && <span className="home-bell-dot" aria-hidden="true"/>}
+        </button>
       </div>
-    </header> : <header className="topbar">
+    </header>}
+
+    {page !== 'home' && <header className="topbar">
       <div className="topbar-brand">
         <a className="wordmark" href="/" onClick={(e) => { e.preventDefault(); nav('home'); }} aria-label="DIRE BET home"><span>DIRE</span><b>BET</b><i>✦</i></a>
         <WalletBalancePill token={sessionToken} pending={telegramAuthPending} onOpen={() => nav('wallet')} />
       </div>
       <div className="top-actions">
         <button className="icon-button language-trigger" onClick={() => setOverlay('language')} aria-label={t('language')}><Icon name="globe" size={17}/><span>{languageCodes[language]}</span></button>
-        <button className="icon-button bell-button" onClick={() => setOverlay('notifications')} aria-label={t('matches')}><Icon name="bell" size={18}/><span className="notification-dot" /></button>
+        <button className="icon-button bell-button" onClick={() => setOverlay('notifications')} aria-label={t('notifications')}><Icon name="bell" size={18}/><span className="notification-dot" /></button>
         <button className="icon-button menu-trigger" onClick={() => setOverlay('menu')} aria-label={t('menu')}><Icon name="menu" size={21}/></button>
       </div>
     </header>}
 
     {page === 'home' && <section className="screen home-screen">
       {telegramMiniApp && !sessionToken && <div className="telegram-auth-status dash-auth-status" role="status"><span>{telegramAuthPending ? t('onlineConnecting') : t('telegramAuthFailed')}</span>{!telegramAuthPending && <button type="button" onClick={retryTelegramAuthentication}>{t('retryTelegramAuth')}</button>}</div>}
-      <DashboardWalletCard token={sessionToken} pending={telegramAuthPending} t={t} onOpen={() => nav('wallet')} />
 
-      <section className="promo-carousel" aria-label={t('tagline')} aria-roledescription="carousel" onMouseEnter={() => setBannerPaused(true)} onMouseLeave={() => setBannerPaused(false)} onFocusCapture={() => setBannerPaused(true)} onBlurCapture={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setBannerPaused(false); }} onTouchStart={(event) => { const touch = event.touches[0]; promoTouchStart.current = { x: touch.clientX, y: touch.clientY }; }} onTouchEnd={(event) => { const start = promoTouchStart.current; const touch = event.changedTouches[0]; promoTouchStart.current = null; if (!start || !touch) return; const dx = touch.clientX - start.x; const dy = touch.clientY - start.y; if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.25) { setBanner((current) => (current + (dx < 0 ? 1 : promoSlides.length - 1)) % promoSlides.length); holdBanner(); } }} onTouchCancel={() => { promoTouchStart.current = null; }}>
-        <div className="promo-window">
-          <div className="promo-track" style={{ transform: `translateX(-${banner * 100}%)` }}>
-            {promoSlides.map((slide, index) => <div key={slide.id} className={`promo-slide promo-slide-${slide.id} ${banner === index ? 'is-active' : ''}`} role="group" aria-roledescription="slide" aria-label={`${index + 1} / ${promoSlides.length}`} aria-hidden={banner !== index}>
-              <img src={slide.image} alt={slide.alt} width={1500} height={600} loading={index === 0 ? 'eager' : 'lazy'} decoding="async" draggable={false}/>
-              <span className="promo-shade" aria-hidden="true"/>
-              <div className="promo-content">
-                <span className="promo-kicker">{slide.kicker}</span>
-                <h3 className="promo-title">{t(slide.titleKey)}</h3>
-                <p className="promo-copy">{t(slide.copyKey)}</p>
-                <button type="button" className="promo-cta" tabIndex={banner === index ? 0 : -1} onClick={() => runPromoAction(slide.action)}>{t(slide.ctaKey)}<Icon name="chevron" size={13}/></button>
-              </div>
-              <span className="promo-watermark" aria-hidden="true">DIRE BET ✦</span>
-            </div>)}
-          </div>
+      <article className="home-poster">
+        <img className="home-poster-img" src="/promotions/dash-ludo.webp" alt="" width={1500} height={600} loading="eager" decoding="async"/>
+        <div className="home-poster-copy">
+          <span className="home-poster-kicker">LUDO</span>
+          <h2 className="home-poster-title"><span>{t('homeLudoLine1')}</span><span>{t('homeLudoLine2')}</span></h2>
+          <button type="button" className="home-poster-cta" onClick={openLudoLobby}>{t('promoLudoCta')}<Icon name="chevron" size={14}/></button>
         </div>
-        <div className="promo-dots" role="group" aria-label={t('chooseGame')}>{promoSlides.map((slide, index) => <button key={slide.id} type="button" aria-label={t('showBanner').replace('{number}', String(index + 1))} aria-pressed={banner === index} className={banner === index ? 'active' : ''} onClick={() => { setBanner(index); holdBanner(); }} />)}</div>
-      </section>
+      </article>
 
-      <div className="section-head dash-section-head" id="choose-game"><div><span className="eyebrow">{t('tagline')}</span><h2>{t('chooseGame')}</h2></div><button className="text-button" onClick={() => setOverlay('menu')}>{t('seeAll')}<Icon name="chevron" size={15}/></button></div>
-      <div className="category-row" role="tablist" aria-label={t('chooseGame')}>
-        {(['all','board','cards','quick'] as Category[]).map((item) => <button key={item} role="tab" aria-selected={category === item} className={category === item ? 'selected' : ''} onClick={() => setCategory(item)}>{t(({ all:'categoryAll', board:'categoryBoard', cards:'categoryCards', quick:'categoryQuick' } as const)[item])}</button>)}
+      <div className="home-section-head" id="choose-game">
+        <div><span className="home-eyebrow">{t('tagline')}</span><h2>{t('chooseGame')}</h2></div>
+        <button type="button" className="home-link" onClick={() => setOverlay('menu')}>{t('seeAll')}</button>
       </div>
-      <div className="game-grid">
-        {filteredGames.map((game) => <button key={game.id} className={`game-card ${game.availability === 'unavailable' ? 'game-disabled' : ''}`} onClick={() => selectGame(game)} disabled={game.availability === 'unavailable'} aria-label={`${game.title} ${game.availability === 'coming-soon' ? t('comingSoon') : game.availability === 'unavailable' ? t('unavailable') : ''}`}>
-          <GameArt id={game.id}/><div className="game-card-copy"><strong>{game.title}</strong>{game.availability === 'playable' ? <small className="game-live-players"><i className="live-player-dot" aria-hidden="true"/>{playerCounts[game.id] ?? 0} {t('livePlayers')}</small> : <small>{game.availability === 'unavailable' ? t('unavailable') : t('comingSoon')}</small>}</div>
-          {game.availability !== 'playable' && <span className={`availability ${game.availability}`}>{game.availability === 'unavailable' ? t('unavailable') : t('comingSoon')}</span>}
+      <div className="home-filters" role="tablist" aria-label={t('chooseGame')}>
+        {homeFilters.map((filter) => <button key={filter.value} type="button" role="tab" aria-selected={category === filter.value} className={`home-filter${category === filter.value ? ' is-selected' : ''}`} onClick={() => setCategory(filter.value)}>{t(filter.labelKey)}</button>)}
+      </div>
+      <div className="home-game-grid">
+        {gridGames.map((game) => <button key={game.id} type="button" className="home-game-tile" onClick={() => selectGame(game)} aria-label={`${game.title}, ${t(gameCategoryKeys[game.category])}`}>
+          <img className="home-game-poster" src={posterSrc(game.id)} alt="" loading="lazy" decoding="async"/>
+          <span className="home-game-copy"><strong>{game.title}</strong><small>{t(gameCategoryKeys[game.category])}</small></span>
         </button>)}
       </div>
+      {soonGames.length > 0 && <div className="home-soon-list">
+        {soonGames.map((game) => <div key={game.id} className="home-soon-row" aria-disabled="true">
+          <span>{t('gameEthiopian41')}</span><span>{t('comingSoon')}</span>
+        </div>)}
+      </div>}
 
-      <section className="recent-section">
-        <div className="section-head compact"><div><span className="eyebrow">DIRE BET</span><h2>{t('recentlyPlayed')}</h2></div><button className="text-button" onClick={() => nav('matches')}>{t('seeAll')}<Icon name="chevron" size={15}/></button></div>
-        {recent.length ? <div className="recent-row">{recent.map((id) => <button key={id} className="recent-chip" onClick={openXo}><span className="recent-mark">XO</span><span>{t('freePractice')}</span><Icon name="chevron" size={15}/></button>)}</div> : <div className="empty-inline"><span className="empty-icon">✦</span><span>{t('noRecent')}</span></div>}
-      </section>
-
-      <section className="leader-preview"><div className="leader-icon">♛</div><div><strong>{t('rankTitle')}</strong><span>{t('rankEmpty')}</span></div><button className="icon-button" aria-label={t('rank')} onClick={() => nav('rank')}><Icon name="chevron"/></button></section>
+      {recentGame && <section className="home-recent">
+        <div className="home-section-head">
+          <div><span className="home-eyebrow">{t('tagline')}</span><h2>{t('recentlyPlayed')}</h2></div>
+          <button type="button" className="home-link" onClick={() => nav('matches')}>{t('seeAll')}</button>
+        </div>
+        <div className="home-recent-row">
+          <img className="home-recent-poster" src={posterSrc(recentGame.id)} alt="" loading="lazy" decoding="async"/>
+          <span className="home-game-copy"><strong>{recentGame.title}</strong><small>{t(gameCategoryKeys[recentGame.category])}</small></span>
+          <button type="button" className="home-recent-play" onClick={() => replayGame(recentGame)}>{t('homePlayAgain')}</button>
+        </div>
+      </section>}
     </section>}
 
     {page === 'xo' && <section className="screen game-screen">
@@ -702,7 +660,7 @@ function App() {
     {page === 'account' && <AccountScreen t={t} displayName={displayName} authenticated={Boolean(sessionToken)} authPending={telegramAuthPending} account={account} username={accountUsername} pin={accountPin} message={accountMessage} setUsername={setAccountUsername} setPin={setAccountPin} onSave={saveWebLogin} onShareContact={requestPhoneContact} onRefresh={() => void refreshAccount()} onLogin={() => nav('login')} onSignOut={signOutWeb} onBack={() => nav('menu')} />}
     {page === 'login' && <WebLoginScreen t={t} username={loginUsername} pin={loginPin} message={loginMessage} setUsername={setLoginUsername} setPin={setLoginPin} onSubmit={signInWithWebLogin} onBack={() => nav('home')} />}
 
-      {page !== 'xo' && page !== 'wallet' && page !== 'account' && page !== 'login' && <button className="support-float" aria-label={t('support')} onClick={() => setOverlay('support')}><Icon name="question" size={21}/></button>}
+      {page !== 'home' && page !== 'xo' && page !== 'wallet' && page !== 'account' && page !== 'login' && <button className="support-float" aria-label={t('support')} onClick={() => setOverlay('support')}><Icon name="question" size={21}/></button>}
     {page !== 'account' && page !== 'login' && <nav className="bottom-nav" aria-label={t('menu')}>
       {(['home','matches','wallet','rank','menu'] as Page[]).map((item) => <button key={item} className={`${page === item ? 'active' : ''} ${item === 'wallet' ? 'wallet-nav-item' : ''}`} onClick={() => nav(item)} aria-label={t(item as TranslationKey)} aria-current={page === item ? 'page' : undefined}><Icon name={item === 'menu' ? 'menu' : item} size={20}/><span>{t(item as TranslationKey)}</span></button>)}
     </nav>}

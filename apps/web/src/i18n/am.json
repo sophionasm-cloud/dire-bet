@@ -363,5 +363,15 @@
   "forfeitExitTitle": "እጅ መስጠት እና መውጣት?",
   "forfeitExitConfirm": "ጨዋታው ሳይጠናቀቅ መውጣት እንደ እጅ መስጠት እና መሸነፍ ይቆጠራል። በእርግጥ መውጣት ይፈልጋሉ?",
   "forfeitAndExit": "ውጣና እጅ ስጥ",
-  "stayInGame": "ጨዋታውን ቀጥል"
+  "stayInGame": "ጨዋታውን ቀጥል",
+  "notifications": "ማሳወቂያዎች",
+  "homeLudoLine1": "ዳይሱን ጣሉ፣",
+  "homeLudoLine2": "ወደ ድል ይሸቀዳደሙ",
+  "filterAll": "ሁሉንም",
+  "homePlayAgain": "ዳግም ተጫወት",
+  "gameEthiopian41": "ኢትዮጵያን 41",
+  "langShortAm": "አማ",
+  "langShortEn": "EN",
+  "langShortSo": "SO",
+  "langShortOm": "OM"
 }
