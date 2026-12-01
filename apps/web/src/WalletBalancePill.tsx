@@ -4,6 +4,10 @@ type Props = {
   token: string | null;
   pending?: boolean;
   onOpen: () => void;
+  variant?: 'default' | 'home';
+  onAdd?: () => void;
+  walletLabel?: string;
+  depositLabel?: string;
 };
 
 type State = 'guest' | 'loading' | 'ready' | 'error';
@@ -11,7 +15,7 @@ type State = 'guest' | 'loading' | 'ready' | 'error';
 const money = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const compactMoney = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
 
-export default function WalletBalancePill({ token, pending = false, onOpen }: Props) {
+export default function WalletBalancePill({ token, pending = false, onOpen, variant = 'default', onAdd, walletLabel, depositLabel }: Props) {
   const [balance, setBalance] = useState<number | null>(null);
   const [state, setState] = useState<State>(() => token || pending ? 'loading' : 'guest');
   const [compact, setCompact] = useState(() => window.matchMedia('(max-width: 380px)').matches);
@@ -84,12 +88,25 @@ export default function WalletBalancePill({ token, pending = false, onOpen }: Pr
 
   const amount = balance === null ? '—' : compact && balance >= 100_000 ? compactMoney.format(balance) : money.format(balance);
   const label = state === 'ready' && balance !== null
-    ? `Wallet balance ${money.format(balance)} ETB. Open wallet.`
+    ? `${walletLabel ? `${walletLabel} balance` : 'Wallet balance'} ${money.format(balance)} ETB${variant === 'home' ? '.' : '. Open wallet.'}`
     : state === 'loading'
-      ? 'Wallet balance loading. Open wallet.'
+      ? `${walletLabel ? `${walletLabel} balance` : 'Wallet balance'} loading${variant === 'home' ? '.' : '. Open wallet.'}`
       : state === 'error'
-        ? 'Wallet balance unavailable. Open wallet.'
-        : 'Sign in to view your wallet balance. Open wallet.';
+        ? `${walletLabel ? `${walletLabel} balance` : 'Wallet balance'} unavailable${variant === 'home' ? '.' : '. Open wallet.'}`
+        : `Sign in to view your wallet balance${variant === 'home' ? '.' : '. Open wallet.'}`;
+
+  if (variant === 'home') {
+    return <div className="home-wallet" data-state={state}>
+      <button type="button" className="home-wallet-pill" onClick={onOpen} aria-label={label} title={label}>
+        <strong className={`home-wallet-amount ${state === 'loading' ? 'is-loading' : ''}`}>{state === 'loading' ? '···' : amount}</strong>
+        <span className="home-wallet-unit" aria-hidden="true">ETB</span>
+        {state === 'error' && <span className="home-wallet-error" aria-hidden="true">!</span>}
+      </button>
+      <button type="button" className="home-wallet-add" onClick={onAdd} aria-label={depositLabel || 'Add funds'}>
+        <span aria-hidden="true"><PlusGlyph/></span>
+      </button>
+    </div>;
+  }
 
   return <button type="button" className="navbar-wallet" data-state={state} onClick={onOpen} aria-label={label} title={label}>
     <WalletGlyph/>
@@ -97,6 +114,12 @@ export default function WalletBalancePill({ token, pending = false, onOpen }: Pr
     <strong className={`navbar-wallet-amount ${state === 'loading' ? 'is-loading' : ''}`}>{state === 'loading' ? '···' : amount}</strong>
     {state === 'error' && <span className="navbar-wallet-error" aria-hidden="true">!</span>}
   </button>;
+}
+
+function PlusGlyph() {
+  return <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+    <path d="M10 4.6v10.8M4.6 10h10.8" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/>
+  </svg>;
 }
 
 function WalletGlyph() {

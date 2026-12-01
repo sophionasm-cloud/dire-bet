@@ -363,5 +363,15 @@
   "forfeitExitTitle": "Forfeit Match?",
   "forfeitExitConfirm": "Leaving an active game will forfeit the match and count as an immediate loss. Are you sure you want to exit?",
   "forfeitAndExit": "Forfeit & Exit",
-  "stayInGame": "Stay in Game"
+  "stayInGame": "Stay in Game",
+  "notifications": "Notifications",
+  "homeLudoLine1": "Roll the dice,",
+  "homeLudoLine2": "race to victory",
+  "filterAll": "All",
+  "homePlayAgain": "Play again",
+  "gameEthiopian41": "Ethiopian 41",
+  "langShortAm": "አማ",
+  "langShortEn": "EN",
+  "langShortSo": "SO",
+  "langShortOm": "OM"
 }
