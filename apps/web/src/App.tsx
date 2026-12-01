@@ -608,9 +608,6 @@ function App() {
         <div><span className="home-eyebrow">{t('tagline')}</span><h2>{t('chooseGame')}</h2></div>
         <button type="button" className="home-link" onClick={() => setOverlay('menu')}>{t('seeAll')}</button>
       </div>
-      <div className="home-filters" role="tablist" aria-label={t('chooseGame')}>
-        {homeFilters.map((filter) => <button key={filter.value} type="button" role="tab" aria-selected={category === filter.value} className={`home-filter${category === filter.value ? ' is-selected' : ''}`} onClick={() => setCategory(filter.value)}>{t(filter.labelKey)}</button>)}
-      </div>
       <div className="home-game-grid">
         {gridGames.map((game) => <button key={game.id} type="button" className="home-game-tile" onClick={() => selectGame(game)} aria-label={`${game.title}, ${t(gameCategoryKeys[game.category])}`}>
           <img className="home-game-poster" src={posterSrc(game.id)} alt="" loading="lazy" decoding="async"/>
