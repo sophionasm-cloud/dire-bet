@@ -4,6 +4,7 @@ import type { TranslationKey } from '../i18n';
 import { MatchResultModal } from './MatchResultModal';
 import { PlayerAvatar } from './PlayerAvatar';
 import type { RoomConfig } from './marketplaceTypes';
+import { CHECKERS_GRID_SIZE, checkersViewTurns, toCanonicalIndex } from '../game/viewOrientation';
 
 export type CheckersTranslator = (key: TranslationKey) => string;
 export type CheckersTerminal = { winner: number | 'draw'; reason: 'resign' | 'draw' | 'timeout' } | null;
@@ -86,6 +87,8 @@ export function CheckersBoard({ game, seat, enabled, onMove }: {
   const [selected, setSelected] = useState<number | null>(null);
   const [pending, setPending] = useState(false);
   const canPlay = enabled && !pending && game.winner === null && game.turn === seat;
+  // View-only orientation: squares are drawn from this seat's side, moves stay canonical.
+  const viewTurns = checkersViewTurns(seat);
   const moves = useMemo(() => canPlay ? legalCheckerMoves(game) : [], [game, canPlay]);
   const selectedMoves = selected === null ? [] : moves.filter((move) => move.from === selected);
   const destinations = new Set(selectedMoves.map((move) => move.to));
@@ -124,9 +127,11 @@ export function CheckersBoard({ game, seat, enabled, onMove }: {
   return <div className="checkers-board-frame">
     <div className="checkers-board-grain" aria-hidden="true" />
     <div className="checkers-board" role="grid" aria-label="Checkers board">
-      {game.board.map((piece, index) => {
-        const row = Math.floor(index / 8);
-        const column = index % 8;
+      {Array.from({ length: CHECKERS_GRID_SIZE * CHECKERS_GRID_SIZE }, (_, viewIndex) => {
+        const index = toCanonicalIndex(viewIndex, viewTurns);
+        const piece = game.board[index];
+        const row = Math.floor(viewIndex / CHECKERS_GRID_SIZE);
+        const column = viewIndex % CHECKERS_GRID_SIZE;
         const dark = (row + column) % 2 === 1;
         const isSelected = selected === index;
         const isDestination = destinations.has(index);
@@ -289,8 +294,13 @@ export function CheckersRoom({ snapshot, room, connection, error, t, send, onRec
     localStorage.setItem('direbet.checkers.sound', String(next));
     if (next) playCheckersSound('move', true);
   };
-  const topPlayer: CheckersPlayerInfo | undefined = snapshot?.players[1] ? { id: snapshot.players[1].id, name: snapshot.players[1].name, online: snapshot.players[1].online } : undefined;
-  const bottomPlayer: CheckersPlayerInfo | undefined = snapshot?.players[0] ? { id: snapshot.players[0].id, name: snapshot.players[0].name, online: snapshot.players[0].online } : undefined;
+  // The viewer always sits at the bottom of the board, so the seats swap places for seat 1.
+  const topSeat = seat === 1 ? 0 : 1;
+  const bottomSeat = topSeat === 0 ? 1 : 0;
+  const playerInfo = (index: number): CheckersPlayerInfo | undefined => snapshot?.players[index] ? { id: snapshot.players[index].id, name: snapshot.players[index].name, online: snapshot.players[index].online } : undefined;
+  const topPlayer = playerInfo(topSeat);
+  const bottomPlayer = playerInfo(bottomSeat);
+  const countFor = (index: number) => index === 0 ? ivory : graphite;
 
   useEffect(() => {
     if (!snapshot) return;
@@ -327,7 +337,7 @@ export function CheckersRoom({ snapshot, room, connection, error, t, send, onRec
       <small>{snapshot?.publicRoom ? t('marketSimulationNote') : t('freeRoomNotice')}</small>
     </div>
     <div className="checkers-arena">
-      <CheckersPlayerPanel player={topPlayer} seat={1} color="graphite" own={seat === 1} active={active && game.turn === 1} pieces={graphite.pieces} kings={graphite.kings} seconds={turnSeconds} t={t} waiting={!topPlayer} />
+      <CheckersPlayerPanel player={topPlayer} seat={topSeat} color={topSeat === 0 ? 'ivory' : 'graphite'} own={seat === topSeat} active={active && game.turn === topSeat} pieces={countFor(topSeat).pieces} kings={countFor(topSeat).kings} seconds={turnSeconds} t={t} waiting={!topPlayer} />
       <div className="checkers-board-stage">
         <CheckersBoard game={game} seat={seat} enabled={active} onMove={(from, to) => send({ type: 'move', from, to })} />
         {snapshot === null && <div className="checkers-waiting-card" role="status"><span>{t('onlineConnecting')}</span><strong>#{room.code}</strong></div>}
@@ -343,7 +353,7 @@ export function CheckersRoom({ snapshot, room, connection, error, t, send, onRec
           t={t}
         />
       </div>
-      <CheckersPlayerPanel player={bottomPlayer} seat={0} color="ivory" own={seat === 0} active={active && game.turn === 0} pieces={ivory.pieces} kings={ivory.kings} seconds={turnSeconds} t={t} />
+      <CheckersPlayerPanel player={bottomPlayer} seat={bottomSeat} color={bottomSeat === 0 ? 'ivory' : 'graphite'} own={seat === bottomSeat} active={active && game.turn === bottomSeat} pieces={countFor(bottomSeat).pieces} kings={countFor(bottomSeat).kings} seconds={turnSeconds} t={t} />
       <CheckersActionBar t={t} sound={sound} onSound={toggleSound} drawOfferBy={drawOfferBy} seat={seat} active={active} onOfferDraw={() => send({ type: 'draw-offer' })} onAcceptDraw={() => send({ type: 'draw-accept' })} onDeclineDraw={() => send({ type: 'draw-decline' })} onResign={() => { if (window.confirm(t('checkersResignConfirm'))) send({ type: 'resign' }); }} />
     </div>
     {error && <p className="online-error" role="status">{error}</p>}

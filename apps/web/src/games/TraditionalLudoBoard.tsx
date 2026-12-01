@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { LUDO_HOME, legalLudoActions, type LudoPlayer, type LudoState } from '@dire-bet/engines/ludo';
+import { LUDO_GRID_SIZE, ludoPieceTurns, ludoViewTurns, rotateBlock, rotateCell } from '../game/viewOrientation';
 
 export type LudoBoardColor = 'red' | 'yellow' | 'green' | 'blue';
 type BoardColor = LudoBoardColor;
@@ -54,13 +55,6 @@ const HOME_SPACES: [number, number][][] = [
   [[1, 1], [1, 4], [4, 1], [4, 4]],
   [[10, 10], [10, 13], [13, 10], [13, 13]],
 ];
-
-function rotate([row, column]: [number, number], turns: 0 | 1 | 2 | 3): [number, number] {
-  if (turns === 1) return [column, 14 - row];
-  if (turns === 2) return [14 - row, 14 - column];
-  if (turns === 3) return [14 - column, row];
-  return [row, column];
-}
 
 function cellStyle([row, column]: [number, number]): CSSProperties {
   return { gridRow: row + 1, gridColumn: column + 1 };
@@ -160,6 +154,14 @@ const STATIC_TRACK_CELLS: TrackCellDef[] = [
   { row: 8, col: 5, kind: 'white' },
 ];
 
+/** Track arrows turn with the board, so they keep pointing along the track in every view. */
+const ROTATED_ARROW: Record<string, string[]> = {
+  '↓': ['↓', '←', '↑', '→'],
+  '←': ['←', '↑', '→', '↓'],
+  '↑': ['↑', '→', '↓', '←'],
+  '→': ['→', '↓', '←', '↑'],
+};
+
 const QUADRANTS: { color: LudoBoardColor; row: number; col: number }[] = [
   { color: 'blue', row: 0, col: 0 },
   { color: 'red', row: 0, col: 9 },
@@ -173,13 +175,16 @@ export function TraditionalLudoBoard({ game, seat, playerZeroColor, onMove }: {
   playerZeroColor: LudoBoardColor;
   onMove: (token: number) => void;
 }) {
-  const board: Record<LudoBoardColor, { colors: [BoardColor, BoardColor]; rotation: 0 | 1 | 2 | 3 }> = {
-    red: { colors: ['red', 'yellow'], rotation: 1 },
-    yellow: { colors: ['yellow', 'red'], rotation: 3 },
-    blue: { colors: ['blue', 'green'], rotation: 0 },
-    green: { colors: ['green', 'blue'], rotation: 2 },
+  const board: Record<LudoBoardColor, [BoardColor, BoardColor]> = {
+    red: ['red', 'yellow'],
+    yellow: ['yellow', 'red'],
+    blue: ['blue', 'green'],
+    green: ['green', 'blue'],
   };
-  const { colors, rotation } = board[playerZeroColor];
+  const colors = board[playerZeroColor];
+  // View-only orientation: the server state is untouched, the board is just drawn from the viewer's side.
+  const viewTurns = ludoViewTurns(seat, playerZeroColor);
+  const pieceTurns = ludoPieceTurns(seat, playerZeroColor);
   const [visibleTokens, setVisibleTokens] = useState(() => copyTokens(game.tokens));
   const [animatingToken, setAnimatingToken] = useState<{ player: LudoPlayer; token: number } | null>(null);
   const [capturedToken, setCapturedToken] = useState<{ player: LudoPlayer; token: number } | null>(null);
@@ -260,18 +265,18 @@ export function TraditionalLudoBoard({ game, seat, playerZeroColor, onMove }: {
     for (let token = 0; token < 4; token++) {
       const position = visibleTokens[player][token];
       if (position === -1) {
-        const [row, col] = rotate(HOME_SPACES[player][token], rotation);
+        const [row, col] = rotateCell(HOME_SPACES[player][token], pieceTurns, LUDO_GRID_SIZE);
         rawTokens.push({ player: player as LudoPlayer, token, row, col, pathPosition: -1 });
       } else if (position < 51) {
         const pathIndex = (position + player * 26) % 52;
-        const [row, col] = rotate(TRACK[pathIndex], rotation);
+        const [row, col] = rotateCell(TRACK[pathIndex], pieceTurns, LUDO_GRID_SIZE);
         rawTokens.push({ player: player as LudoPlayer, token, row, col, pathPosition: pathIndex });
       } else if (position < LUDO_HOME) {
-        const [row, col] = rotate(HOME_LANES[player][position - 51], rotation);
+        const [row, col] = rotateCell(HOME_LANES[player][position - 51], pieceTurns, LUDO_GRID_SIZE);
         rawTokens.push({ player: player as LudoPlayer, token, row, col, pathPosition: -2 });
       } else {
         // Player's colored finish triangle inside center 3x3 finish area
-        const [row, col] = rotate(FINISH_TRIANGLES[player], rotation);
+        const [row, col] = rotateCell(FINISH_TRIANGLES[player], pieceTurns, LUDO_GRID_SIZE);
         rawTokens.push({ player: player as LudoPlayer, token, row, col, pathPosition: -3 });
       }
     }
@@ -326,10 +331,16 @@ export function TraditionalLudoBoard({ game, seat, playerZeroColor, onMove }: {
     };
   });
 
+  // The printed quadrants turn with the view, so each colour keeps its own home base.
+  const quadrants = QUADRANTS.map(({ color, row, col }) => {
+    const [viewRow, viewCol] = rotateBlock([row, col], viewTurns, LUDO_GRID_SIZE, 6);
+    return { color, row: viewRow, col: viewCol };
+  });
+
   return (
     <div className="ludo-traditional-board" aria-label="Two-player traditional Ludo board">
       {/* 4 Large Home Quadrants */}
-      {QUADRANTS.map(({ color, row, col }) => (
+      {quadrants.map(({ color, row, col }) => (
         <div
           key={color}
           className={`ludo-home-quadrant ${color}`}
@@ -346,9 +357,9 @@ export function TraditionalLudoBoard({ game, seat, playerZeroColor, onMove }: {
         <span
           key={`cell-${row}-${col}-${idx}`}
           className={`ludo-track-cell ${kind}${color ? ` ${color}` : ''}`}
-          style={cellStyle([row, col])}
+          style={cellStyle(rotateCell([row, col], viewTurns, LUDO_GRID_SIZE))}
         >
-          {content || null}
+          {content ? (ROTATED_ARROW[content]?.[viewTurns] ?? content) : null}
         </span>
       ))}
 
@@ -358,7 +369,7 @@ export function TraditionalLudoBoard({ game, seat, playerZeroColor, onMove }: {
         style={{ gridRow: '7 / span 3', gridColumn: '7 / span 3' }}
         aria-label="Finish"
       >
-        <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="ludo-finish-svg">
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="ludo-finish-svg" style={{ transform: `rotate(${viewTurns * 90}deg)` }}>
           <polygon points="0,0 100,0 50,50" fill="#e61c24" />
           <polygon points="100,0 100,100 50,50" fill="#00a645" />
           <polygon points="0,100 100,100 50,50" fill="#facc15" />

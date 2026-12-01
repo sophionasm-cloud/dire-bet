@@ -196,6 +196,9 @@ export function OnlineRoom({ room, token, t, onExit }: Props & { room: RoomConfi
     const roomMeta = snapshot.publicRoom;
     const playerZeroColor = roomLudoColor(roomMeta.options.player0Color);
     const colorAt = (seat: number): LudoBoardColor => seat === 0 ? playerZeroColor : oppositeLudoColor(playerZeroColor);
+    // Your own card sits on the side nearest your base; the opponent takes the other one.
+    const firstSeat = snapshot.seat === 1 ? 1 : 0;
+    const secondSeat = firstSeat === 0 ? 1 : 0;
     const notice = snapshot.status === 'finished' ? result : state.lastEvent === 'capture' ? t('ludoCaptureNotice') : state.lastEvent === 'home' ? t('ludoHomeNotice') : state.turn === snapshot.seat ? (state.dice === null ? t('yourTurn') : `${state.lastDice ? `${state.lastDice} · ` : ''}${t('selectToken')}`) : t('marketWaitingTurn');
     const fullscreen = () => document.fullscreenElement ? void document.exitFullscreen() : void document.documentElement.requestFullscreen?.();
     const betText = roomMeta.entryCredits ? `${roomMeta.entryCredits} ${t('marketDemoCredits')}` : t('marketFree');
@@ -209,13 +212,13 @@ export function OnlineRoom({ room, token, t, onExit }: Props & { room: RoomConfi
         </div>
       </header>
       <div className="ludo-match-header">
-        <LudoPlayerPanel player={snapshot.players[0]} seat={0} color={colorAt(0)} crownTarget={state.crownTarget ?? 4} active={state.turn === 0 && snapshot.status === 'active' && state.winner === null} own={snapshot.seat === 0} finished={state.tokens[0].filter((position) => position === LUDO_HOME).length} t={t}/>
+        <LudoPlayerPanel player={snapshot.players[firstSeat]} seat={firstSeat} color={colorAt(firstSeat)} crownTarget={state.crownTarget ?? 4} active={state.turn === firstSeat && snapshot.status === 'active' && state.winner === null} own={snapshot.seat === firstSeat} finished={state.tokens[firstSeat].filter((position) => position === LUDO_HOME).length} t={t}/>
         <div className="ludo-bet-card">
           <span className="ludo-bet-label">{roomMeta.entryCredits ? t('marketEntryAmount') : 'Mode'}</span>
           <strong className="ludo-bet-amount">{betText}</strong>
           <span className="ludo-bet-timer">◷ {turnSeconds}s</span>
         </div>
-        <LudoPlayerPanel player={snapshot.players[1]} seat={1} color={colorAt(1)} crownTarget={state.crownTarget ?? 4} active={state.turn === 1 && snapshot.status === 'active' && state.winner === null} own={snapshot.seat === 1} finished={state.tokens[1].filter((position) => position === LUDO_HOME).length} t={t}/>
+        <LudoPlayerPanel player={snapshot.players[secondSeat]} seat={secondSeat} color={colorAt(secondSeat)} crownTarget={state.crownTarget ?? 4} active={state.turn === secondSeat && snapshot.status === 'active' && state.winner === null} own={snapshot.seat === secondSeat} finished={state.tokens[secondSeat].filter((position) => position === LUDO_HOME).length} t={t}/>
       </div>
       <div className="ludo-board-stage">
         {snapshot.status === 'active' ? <OnlineLudo game={state} seat={snapshot.seat} playerZeroColor={playerZeroColor} notice={notice} t={t} send={send}/> : <div className="ludo-game-preparing" role="status">{t('marketPreparingGame')}</div>}
