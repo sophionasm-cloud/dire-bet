@@ -174,8 +174,10 @@ export function OnlineRoom({ room, token, t, onExit }: Props & { room: RoomConfi
     snapshot?.serverTime ?? null,
     snapshot?.status === 'active',
   );
-  if (!snapshot && room.gameId === 'ludo') {
-    return <LudoConnectingShell room={room} connection={connection} t={t} onExit={requestExit} />;
+  // Until the first room snapshot arrives every game shows the connecting shell,
+  // so joining a room never flashes the invite / room-code card.
+  if (!snapshot && room.gameId !== 'checkers') {
+    return <RoomConnectingShell room={room} connection={connection} t={t} onExit={requestExit} />;
   }
   if (room.gameId === 'checkers') {
     const checkersSnapshot: CheckersSnapshot | null = snapshot && snapshot.gameId === 'checkers' ? {
@@ -273,10 +275,10 @@ export function OnlineRoom({ room, token, t, onExit }: Props & { room: RoomConfi
   </section>;
 }
 
-function LudoConnectingShell({ room, connection, t, onExit }: { room: RoomConfig; connection: 'connecting'|'connected'|'disconnected'; t: Translator; onExit: () => void }) {
+function RoomConnectingShell({ room, connection, t, onExit }: { room: RoomConfig; connection: 'connecting'|'connected'|'disconnected'; t: Translator; onExit: () => void }) {
   const fullscreen = () => document.fullscreenElement ? void document.exitFullscreen() : void document.documentElement.requestFullscreen?.();
-  // Shown only while the first room snapshot is in flight, so joining a Ludo room never flashes the invite card.
-  return <section className="online-room-screen public-ludo-shell ludo-room-layout">
+  // Shown only while the first room snapshot is in flight, so the room-code card never flashes.
+  return <section className={room.gameId === 'ludo' ? 'online-room-screen public-ludo-shell ludo-room-layout' : 'screen online-room-screen room-connecting-screen'}>
     <header className="ludo-room-topbar">
       <strong className="ludo-room-pill">♙ {t('marketRoomId')} #{room.code}</strong>
       <span className={`connection-pill ${connection}`}><i/>{connection === 'connected' ? t('onlineConnected') : connection === 'connecting' ? t('onlineConnecting') : t('onlineDisconnected')}</span>
