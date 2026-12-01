@@ -174,6 +174,9 @@ export function OnlineRoom({ room, token, t, onExit }: Props & { room: RoomConfi
     snapshot?.serverTime ?? null,
     snapshot?.status === 'active',
   );
+  if (!snapshot && room.gameId === 'ludo') {
+    return <LudoConnectingShell room={room} connection={connection} t={t} onExit={requestExit} />;
+  }
   if (room.gameId === 'checkers') {
     const checkersSnapshot: CheckersSnapshot | null = snapshot && snapshot.gameId === 'checkers' ? {
       code: snapshot.code,
@@ -267,6 +270,22 @@ export function OnlineRoom({ room, token, t, onExit }: Props & { room: RoomConfi
       t={t}
     />
     <ForfeitConfirmModal isOpen={showForfeitModal} onCancel={() => setShowForfeitModal(false)} onConfirm={confirmForfeit} t={t} />
+  </section>;
+}
+
+function LudoConnectingShell({ room, connection, t, onExit }: { room: RoomConfig; connection: 'connecting'|'connected'|'disconnected'; t: Translator; onExit: () => void }) {
+  const fullscreen = () => document.fullscreenElement ? void document.exitFullscreen() : void document.documentElement.requestFullscreen?.();
+  // Shown only while the first room snapshot is in flight, so joining a Ludo room never flashes the invite card.
+  return <section className="online-room-screen public-ludo-shell ludo-room-layout">
+    <header className="ludo-room-topbar">
+      <strong className="ludo-room-pill">♙ {t('marketRoomId')} #{room.code}</strong>
+      <span className={`connection-pill ${connection}`}><i/>{connection === 'connected' ? t('onlineConnected') : connection === 'connecting' ? t('onlineConnecting') : t('onlineDisconnected')}</span>
+      <div className="ludo-topbar-actions">
+        <button className="ludo-fullscreen" type="button" aria-label={t('marketFullScreen')} title={t('marketFullScreen')} onClick={fullscreen}>⛶</button>
+        <button className="ludo-leave" type="button" onClick={onExit}>↗ {t('exitGame')}</button>
+      </div>
+    </header>
+    <div className="ludo-board-stage"><div className="ludo-game-preparing" role="status">{t('marketPreparingGame')}</div></div>
   </section>;
 }
 
