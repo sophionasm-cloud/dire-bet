@@ -222,6 +222,10 @@
 .ludo-dice{width:58px;height:58px;display:grid;place-items:center;border:2px solid #d9e8f8;border-radius:14px;background:linear-gradient(145deg,#fff,#dbe7f5);color:#102d50;font-size:39px;line-height:1;box-shadow:0 6px 12px #0006,inset 0 1px 2px white}.ludo-dice.rolled{animation:ludo-dice-in .2s ease-out both}
 .ludo-roll-button{min-height:54px;display:flex;align-items:center;justify-content:center;gap:10px;padding:0 24px;border:1px solid #4eb4ff;border-radius:999px;background:linear-gradient(135deg,#168bf1,#0754df);color:#fff;font-size:13px;font-weight:750;box-shadow:0 0 18px #168cf144;cursor:pointer}
 .ludo-roll-button span{font-size:23px}.ludo-roll-button:hover{background:linear-gradient(135deg,#309fff,#1769f5)}.ludo-waiting-turn{max-width:260px;color:#bbd3ef;font-size:11px;text-align:center}
+.room-connecting-screen .room-loading-shell{min-height:44vh;margin-top:6px;display:grid;place-content:center;justify-items:center;gap:11px;padding:26px 18px;border:1px solid #2b3444;border-radius:18px;background:radial-gradient(ellipse at 50% 0,#141b27,#0a0d13 72%);text-align:center}
+.room-loading-spinner{width:26px;height:26px;border:2px solid #2c3542;border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite}
+.room-loading-shell strong{font-size:12px;font-weight:600;color:#dbe3ee}
+.room-loading-code{font-size:17px;font-weight:800;letter-spacing:.24em;color:var(--accent)}
 .ludo-game-preparing{min-height:54vw;max-height:240px;display:grid;place-items:center;border:1px solid #2c4e76;border-radius:15px;background:#091b33;color:#cfe4fb;font-size:12px}
 .ludo-result-banner{display:flex;justify-content:space-between;gap:10px;margin-top:10px;padding:12px;border:1px solid #2b5889;border-radius:10px;background:#0b2340;color:#f5f9ff;font-size:11px}.ludo-result-banner span{color:#a8c0db}.ludo-reconnect{max-width:440px;margin:8px auto}
 @keyframes ludo-selectable{from{filter:brightness(1);transform:translate(var(--piece-shift-x),var(--piece-shift-y)) scale(1)}to{filter:brightness(1.17);transform:translate(var(--piece-shift-x),var(--piece-shift-y)) scale(1.12)}}

@@ -167,6 +167,8 @@ export function OnlineRoom({ room, token, t, onExit }: Props & { room: RoomConfi
   const entryCredits = snapshot?.publicRoom?.entryCredits || room.publicRoom?.entryCredits || 0;
   const payoutCredits = snapshot?.publicRoom?.payoutCredits || room.publicRoom?.payoutCredits || (entryCredits > 0 ? Math.round(entryCredits * 2 * 0.9) : 0);
   const isMatchFinished = snapshot?.status === 'finished' && outcome !== null;
+  // The invite card is only useful before the opponent joins; once play starts the board takes the screen.
+  const waitingForOpponent = !snapshot || snapshot.status === 'waiting';
 
   const turnSeconds = useLudoTurnClock(
     clockGame ? `${clockGame.turn}-${clockGame.lastEvent}-${clockGame.lastMove?.player ?? ''}-${clockGame.lastMove?.token ?? ''}` : 'inactive',
@@ -246,9 +248,9 @@ export function OnlineRoom({ room, token, t, onExit }: Props & { room: RoomConfi
   }
   return <section className="screen online-room-screen">
     <button className="back-button" onClick={requestExit}>← {t('matches')}</button>
-    <div className="practice-heading"><div><span className="eyebrow">{t('onlineMatches')} · {gameTitle(room.gameId)}</span><h1>{t('roomCodeLabel')}</h1></div><span className={`connection-pill ${connection}`}><i/>{connection === 'connected' ? t('onlineConnected') : connection === 'connecting' ? t('onlineConnecting') : t('onlineDisconnected')}</span></div>
-    <div className="room-code-card"><strong>{room.code}</strong><div><button className="secondary-button" onClick={() => void copy()}>{t('copyCode')}</button><button className="primary-button" onClick={() => void share()}>{t('shareInvite')}</button></div></div>
-    <p className="practice-note">{t('freeRoomNotice')}</p>
+    <div className="practice-heading"><div><span className="eyebrow">{t('onlineMatches')} · {gameTitle(room.gameId)}</span><h1>{waitingForOpponent ? t('roomCodeLabel') : gameTitle(room.gameId)}</h1></div><span className={`connection-pill ${connection}`}><i/>{connection === 'connected' ? t('onlineConnected') : connection === 'connecting' ? t('onlineConnecting') : t('onlineDisconnected')}</span></div>
+    {waitingForOpponent && <div className="room-code-card"><strong>{room.code}</strong><div><button className="secondary-button" onClick={() => void copy()}>{t('copyCode')}</button><button className="primary-button" onClick={() => void share()}>{t('shareInvite')}</button></div></div>}
+    {waitingForOpponent && <p className="practice-note">{t('freeRoomNotice')}</p>}
     {snapshot && <div className="room-seats">{snapshot.players.map((player, index) => <div className="room-seat" key={player.id}><span className={`xo-seat-avatar ${player.mark === 'X' || (player.mark === null && index === 0) ? 'x-seat' : 'o-seat'}`}><PlayerAvatar src={player.id ? `/api/avatar/${player.id}` : undefined} fallback={(player.name.trim()[0] || 'P').toUpperCase()} /></span><span><strong>{player.name}</strong><small>{player.mark ? `${player.mark === snapshot.you ? t('you') : t('opponent')} · ${player.mark}` : player.id === snapshot.players[snapshot.seat]?.id ? t('you') : t('opponent')}</small></span><b>{player.mark || (player.online ? '●' : '·')}</b></div>)}{snapshot.status === 'waiting' && snapshot.players.length < 2 && <div className="room-seat waiting-seat"><span className="seat-placeholder">＋</span><span><strong>{t('waitingForPlayer')}</strong><small>{t('shareInvite')}</small></span></div>}</div>}
     {snapshot?.status === 'active' && <>
       <div className="online-game-status" aria-live="polite">{statusText}{snapshot.gameId === 'ludo' && <span className="ludo-turn-clock">◷ {turnSeconds}s</span>}</div>
@@ -275,10 +277,28 @@ export function OnlineRoom({ room, token, t, onExit }: Props & { room: RoomConfi
   </section>;
 }
 
-function RoomConnectingShell({ room, connection, t, onExit }: { room: RoomConfig; connection: 'connecting'|'connected'|'disconnected'; t: Translator; onExit: () => void }) {
+type ConnectionState = 'connecting' | 'connected' | 'disconnected';
+
+// Shown only while the first room snapshot is in flight, so the room-code card never flashes.
+function RoomConnectingShell({ room, connection, t, onExit }: { room: RoomConfig; connection: ConnectionState; t: Translator; onExit: () => void }) {
+  if (room.gameId === 'ludo') return <LudoConnectingShell room={room} connection={connection} t={t} onExit={onExit} />;
+  return <section className="screen online-room-screen room-connecting-screen">
+    <button className="back-button" type="button" onClick={onExit}>← {t('matches')}</button>
+    <div className="practice-heading">
+      <div><span className="eyebrow">{t('onlineMatches')} · {gameTitle(room.gameId)}</span><h1>{t('roomCodeLabel')}</h1></div>
+      <span className={`connection-pill ${connection}`}><i/>{connection === 'connected' ? t('onlineConnected') : connection === 'connecting' ? t('onlineConnecting') : t('onlineDisconnected')}</span>
+    </div>
+    <div className="room-loading-shell" role="status" aria-live="polite">
+      <span className="room-loading-spinner" aria-hidden="true"/>
+      <strong>{t('onlineConnecting')}</strong>
+      <span className="room-loading-code">{room.code}</span>
+    </div>
+  </section>;
+}
+
+function LudoConnectingShell({ room, connection, t, onExit }: { room: RoomConfig; connection: ConnectionState; t: Translator; onExit: () => void }) {
   const fullscreen = () => document.fullscreenElement ? void document.exitFullscreen() : void document.documentElement.requestFullscreen?.();
-  // Shown only while the first room snapshot is in flight, so the room-code card never flashes.
-  return <section className={room.gameId === 'ludo' ? 'online-room-screen public-ludo-shell ludo-room-layout' : 'screen online-room-screen room-connecting-screen'}>
+  return <section className="online-room-screen public-ludo-shell ludo-room-layout">
     <header className="ludo-room-topbar">
       <strong className="ludo-room-pill">♙ {t('marketRoomId')} #{room.code}</strong>
       <span className={`connection-pill ${connection}`}><i/>{connection === 'connected' ? t('onlineConnected') : connection === 'connecting' ? t('onlineConnecting') : t('onlineDisconnected')}</span>
