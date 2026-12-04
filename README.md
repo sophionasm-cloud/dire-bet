@@ -68,7 +68,7 @@ The owner-only `/promo` command sends the branded play-together post with a **Pl
 
 ## Wallet, staff and money status
 
-In Telegram, use **Share contact** to link your own phone contact to your Telegram account. After that, open **Account** in the app to choose a username and 8-digit PIN for optional web sign-in. The PIN is stored as a salted hash; login attempts are rate-limited. Avoid reusing a bank PIN. Phone numbers are encrypted in D1 and are not shown in the app.
+In Telegram, press **Start** and then **Share contact** to link your own phone contact to your Telegram account. Sharing the contact is all that is required to finish registration. New players receive a one-time **50 Birr demo welcome bonus** in their wallet as soon as the contact is linked. Optionally, you can later open **Account** in the app to choose a username and 8-digit PIN for web sign-in. The PIN is stored as a salted hash; login attempts are rate-limited. Avoid reusing a bank PIN. Phone numbers are encrypted in D1 and are not shown in the app.
 
 The player **Wallet** only shows Telebirr/eBirr payment details after the server activation gate is active. Deposits require a screenshot and transaction reference and are credited only after manual administrator approval. Withdrawals reserve the requested amount, then an administrator manually sends and records the payout. Receipts and account details are encrypted. No provider API or automated payment integration is configured.
 

@@ -415,7 +415,51 @@ describe('Telegram /start contact prompt', () => {
     const call = await startKeyboard(false);
     const flat = call.reply_markup.keyboard.flat();
     expect(flat.some((button) => button.request_contact === true)).toBe(true);
-    expect(call.text).toContain('Optional web login');
+    expect(call.reply_markup.keyboard[0][0].request_contact).toBe(true);
+    expect(call.text).toContain('50 Birr welcome bonus');
+    expect(call.text).not.toContain('username');
+    expect(call.text).not.toContain('PIN');
+  });
+
+  it('credits the 50 Birr welcome bonus when the contact is first shared', async () => {
+    const statements: Array<{ sql: string; values: unknown[] }> = [];
+    const makeStatement = (sql: string) => ({
+      sql,
+      values: [] as unknown[],
+      bind(...values: unknown[]) { this.values = values; return this; },
+      async first() {
+        statements.push({ sql, values: this.values });
+        if (sql.includes('INSERT INTO users')) return { id: 42 };
+        return null;
+      },
+      async run() {
+        statements.push({ sql, values: this.values });
+        return { success: true };
+      },
+    });
+    const db = {
+      prepare: makeStatement,
+      batch: async (batch: Array<{ sql: string; values: unknown[] }>) => {
+        for (const statement of batch) statements.push({ sql: statement.sql, values: statement.values });
+        return [];
+      },
+    };
+    const telegram = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    try {
+      const response = await worker.fetch(new Request('https://dire-bet.test/telegram/webhook', {
+        method: 'POST',
+        headers: { 'X-Telegram-Bot-Api-Secret-Token': 'hook-secret', 'content-type': 'application/json' },
+        body: JSON.stringify({ message: { chat: { id: 99 }, from: { id: 123456789, first_name: 'New', language_code: 'en' }, contact: { user_id: 123456789, phone_number: '+251911223344', first_name: 'New' } } }),
+      }), { TELEGRAM_BOT_TOKEN: token, TELEGRAM_WEBHOOK_SECRET: 'hook-secret', SESSION_SECRET: 'session-secret', DB: db } as never);
+      expect(response.status).toBe(200);
+    } finally {
+      telegram.mockRestore();
+    }
+    const bonus = statements.find((statement) => statement.sql.includes("'welcome-bonus:'"));
+    expect(bonus).toBeTruthy();
+    expect(bonus!.values).toContain(5000);
+    expect(bonus!.sql).toContain("'promo_credit'");
+    expect(statements.some((statement) => statement.sql.includes('INSERT INTO user_contacts'))).toBe(true);
   });
 
   it('offers the channel only when a real link is configured', async () => {

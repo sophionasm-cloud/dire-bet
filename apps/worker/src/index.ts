@@ -862,6 +862,7 @@ const welcome: Record<BotLanguage, string> = {
 ✅ Free practice against the bot
 👥 Private rooms with friends
 💰 Simple wallet for your balance
+🎁 <b>50 Birr welcome bonus</b> when you share your contact
 
 Play your favorite game in seconds.`,
   am: `🎮 <b>DIRE BET</b>
@@ -872,6 +873,7 @@ Play your favorite game in seconds.`,
 ✅ ከቦት ጋር በነፃ ልምምድ
 👥 ከጓደኞች ጋር የግል ክፍሎች
 💰 ለቀሪ ሂሳብዎ ቀላል ዋሌት
+🎁 እውቂያዎን ሲያጋሩ <b>የ50 ብር የእንኳን ደህና መጡ ቦነስ</b>
 
 የሚወዱትን ጨዋታ በሰከንዶች ይጀምሩ።`,
   so: `🎮 <b>DIRE BET</b>
@@ -882,6 +884,7 @@ Play your favorite game in seconds.`,
 ✅ Tababar bilaash ah oo ka dhan ah bot
 👥 Qolal gaar ah oo saaxiibbo la wadaago
 💰 Jeeb fudud oo loogu talagalay hadhaagaaga
+🎁 <b>50 Birr abaalmarin soo dhaweyn</b> markaad xiriirkaaga wadaagto
 
 Ciyaarta aad jeceshahay ku bilow ilbiriqsiyo gudahood.`,
   om: `🎮 <b>DIRE BET</b>
@@ -892,6 +895,7 @@ Ciyaarta aad jeceshahay ku bilow ilbiriqsiyo gudahood.`,
 ✅ Bot waliin shaakala bilisaa
 👥 Hiriyoota waliin kutaa dhuunfaa
 💰 Haftee keetiif wallet salphaa
+🎁 Yeroo quunnamtii kee qooddu <b>badhaasa simannaa 50 Birr</b>
 
 Tapha jaallattu sekondoota keessatti jalqabi.`,
 };
@@ -921,21 +925,13 @@ const menuPrompt: Record<BotLanguage, string> = {
 };
 const registrationText: Record<BotLanguage, string> = {
   en: `📱 <b>One quick step</b>
-Share your contact to create your player account. Your number is used only to link your account.
-
-Optional web login: choose a username and 8-digit PIN after sharing.`,
+Share your contact to create your player account and receive your <b>50 Birr welcome bonus</b>. Your number is used only to link your account.`,
   am: `📱 <b>አንድ ፈጣን እርምጃ</b>
-የተጫዋች መለያዎን ለመፍጠር እውቂያዎን ያጋሩ። ቁጥርዎ መለያዎን ለማገናኘት ብቻ ይጠቀማል።
-
-አማራጭ የድር መግቢያ፦ ካጋሩ በኋላ የተጠቃሚ ስምና 8 አሃዝ PIN ይምረጡ።`,
+የተጫዋች መለያዎን ለመፍጠር እና <b>የ50 ብር የእንኳን ደህና መጡ ቦነስ</b> ለማግኘት እውቂያዎን ያጋሩ። ቁጥርዎ መለያዎን ለማገናኘት ብቻ ይጠቀማል።`,
   so: `📱 <b>Tallaabo degdeg ah</b>
-La wadaag xiriirkaaga si aad u abuurto akoonkaaga ciyaartoyga. Lambarkaaga waxaa loo isticmaalaa oo keliya in lagu xidho akoonkaaga.
-
-Gelitaan web ikhtiyaari: ka dib markaad wadaagto, dooro magac isticmaale iyo PIN 8-god ah.`,
+La wadaag xiriirkaaga si aad u abuurto akoonkaaga ciyaartoyga oo aad u hesho <b>50 Birr abaalmarin soo dhaweyn</b>. Lambarkaaga waxaa loo isticmaalaa oo keliya in lagu xidho akoonkaaga.`,
   om: `📱 <b>Tarkaanfii saffisaa</b>
-Herrega taphataa uumuuuf quunnamtii kee qoodi. Lakkoofsi kee herrega kee walitti hidhuuf qofa fayyadama.
-
-Seensa weebii filannoo: erga qoodde booda maqaa fayyadamaa fi PIN lakkoofsa 8 filadhu.`,
+Herrega taphataa uumuu fi <b>badhaasa simannaa 50 Birr</b> argachuuf quunnamtii kee qoodi. Lakkoofsi kee herrega kee walitti hidhuuf qofa fayyadama.`,
 };
 const botText: Record<string, Record<BotLanguage, string>> = {
   play: {
@@ -999,10 +995,10 @@ const botText: Record<string, Record<BotLanguage, string>> = {
     om: 'Galmaa’uuf, Quunnamtii qoodi jedhu tuqiitii lakkoofsa bilbilaa kee qoodi.',
   },
   contactLinked: {
-    en: `✅ <b>Contact linked</b>\nYour player account is ready. Set an optional username and 8-digit PIN for web login, or open DIRE BET and start playing.`,
-    am: `✅ <b>እውቂያ ተገናኝቷል</b>\nየተጫዋች መለያዎ ዝግጁ ነው። አማራጭ የተጠቃሚ ስምና 8 አሃዝ PIN ለድር መግቢያ ያዘጋጁ፣ ወይም DIRE BET ን ከፍተው ይጫወቱ።`,
-    so: `✅ <b>Xiriirka waa la xidhay</b>\nAkoonkaaga ciyaartoyga waa diyaar. Samee magac isticmaale iyo PIN 8-god ah oo ikhtiyaari ah gelitaanka web, ama fur DIRE BET oo bilow ciyaar.`,
-    om: `✅ <b>Quunnamtiin walitti hidhame</b>\nHerregni taphataa kee qophaa'eera. Maqaa fayyadamaa fi PIN lakkoofsa 8 filannoo ta'een seensa weebiif qopheessi, yookaan DIRE BET baniitii taphadhu.`,
+    en: `✅ <b>Contact linked</b>\nYour player account is ready. <b>50 Birr</b> welcome bonus has been added to your wallet.\n\nOpen DIRE BET and start playing.`,
+    am: `✅ <b>እውቂያ ተገናኝቷል</b>\nየተጫዋች መለያዎ ዝግጁ ነው። <b>50 ብር</b> የእንኳን ደህና መጡ ቦነስ ወደ ዋሌትዎ ተጨምሯል።\n\nDIRE BET ን ከፍተው መጫወት ይጀምሩ።`,
+    so: `✅ <b>Xiriirka waa la xidhay</b>\nAkoonkaaga ciyaartoyga waa diyaar. <b>50 Birr</b> abaalmarin soo dhaweyn ayaa lagu daray jeebkaaga.\n\nFur DIRE BET oo bilow ciyaar.`,
+    om: `✅ <b>Quunnamtiin walitti hidhame</b>\nHerregni taphataa kee qophaa'eera. <b>Badhaasa simannaa 50 Birr</b> wallet kee keessa galameera.\n\nDIRE BET baniitii taphachuu jalqabi.`,
   },
   promo: {
     en: `<b>DIRE BET</b> — Play together. Win together.\n\n🎯 XO\n🎲 Ludo\n♟️ Checkers\n🃏 Texas Hold'em\n\nFree practice, private rooms and a simple wallet. Bring a friend and start a game.\n\n👉 Tap Play Now to open DIRE BET.`,
@@ -1054,8 +1050,10 @@ const botProfileDescription = `DIRE BET — Play together. Win together.
 
 Enjoy XO, Ludo, Checkers and Texas Hold'em with friends. Free practice, private rooms and a simple wallet for your balance.
 
+New players get a 50 Birr welcome bonus after sharing their contact.
+
 Free-play balance only; live cash payments are disabled.`;
-const botProfileShortDescription = `Play XO, Ludo, Checkers and Texas Hold'em with friends. Free practice, private rooms and a simple wallet.`;
+const botProfileShortDescription = `Play XO, Ludo, Checkers and Texas Hold'em with friends. New players get a 50 Birr welcome bonus.`;
 
 function telegramChannelUrl(value?: string): string | null {
   const raw = value?.trim();
@@ -1073,17 +1071,25 @@ function botMenuKeyboard(base: string, lang: BotLanguage, hasContact: boolean, p
   const labels = botMenuLabels[lang];
   return {
     keyboard: [
+      ...(hasContact ? [] : [[{ text: labels.contact, request_contact: true }]]),
       [{ text: labels.play, web_app: { url: playUrl } }],
       [
         { text: labels.wallet, web_app: { url: `${base}/?page=wallet` } },
         { text: labels.deposit, web_app: { url: `${base}/?page=wallet&view=deposit` } },
       ],
       [{ text: labels.channel }],
-      ...(hasContact ? [] : [[{ text: labels.contact, request_contact: true }]]),
     ],
     resize_keyboard: true,
     is_persistent: true,
     input_field_placeholder: 'Choose an option',
+  };
+}
+
+function botContactKeyboard(lang: BotLanguage) {
+  return {
+    keyboard: [[{ text: botMenuLabels[lang].contact, request_contact: true }]],
+    resize_keyboard: true,
+    one_time_keyboard: true,
   };
 }
 
@@ -1188,29 +1194,18 @@ async function handleTelegramWebhook(request: Request, env: Env): Promise<Respon
     const notice = roomPayload
       ? `\n\n${botText.roomReady[lang].replace('{code}', roomPayload)}`
       : agentCode && agent ? `\n\n${botText.promoLinked[lang].replace('{code}', agentCode)}` : '';
-    const intro = hasContact ? welcomeBack[lang] : welcome[lang];
+    if (!hasContact) {
+      await send(`${welcome[lang]}${notice}\n\n${registrationText[lang]}`, botContactKeyboard(lang));
+      return json({ ok: true });
+    }
     const introMarkup = {
       inline_keyboard: [
         [{ text: roomPayload ? `🎮 Join room · ${roomPayload}` : botButtons[lang].play, web_app: { url: playUrl } }],
         ...(isOwner ? [ownerButton] : []),
       ],
     };
-    if (hasContact) {
-      await send(`${intro}${notice}`, introMarkup);
-    } else {
-      try {
-        await telegramApi<unknown>(env.TELEGRAM_BOT_TOKEN, 'sendPhoto', {
-          chat_id: chatId,
-          photo: `${base}/promotions/play-together.png`,
-          caption: `${intro}${notice}`,
-          parse_mode: 'HTML',
-          reply_markup: introMarkup,
-        });
-      } catch {
-        await send(`${intro}${notice}`, introMarkup);
-      }
-    }
-    await send(hasContact ? menuPrompt[lang] : registrationText[lang], menu(playUrl));
+    await send(`${welcomeBack[lang]}${notice}`, introMarkup);
+    await send(menuPrompt[lang], menu(playUrl));
     return json({ ok: true });
   }
 
@@ -1370,6 +1365,22 @@ async function authenticatePassword(request: Request, env: Env): Promise<Respons
   return await issueAuthResponse(env, user.id, request, { displayName: user.web_username }, PASSWORD_SESSION_LIFETIME);
 }
 
+const WELCOME_BONUS_SANTIM = 5000;
+
+function welcomeBonusStatements(env: Env, userId: number) {
+  return [
+    env.DB.prepare(`INSERT OR IGNORE INTO wallets (id, user_id, wallet_kind, balance_santim)
+      VALUES ('demo-' || ?, ?, 'demo', 0)`).bind(userId, userId),
+    env.DB.prepare(`INSERT OR IGNORE INTO wallet_transactions
+      (id, wallet_id, wallet_kind, category, amount_santim, balance_after_santim,
+       idempotency_key, actor_type, reference)
+      SELECT lower(hex(randomblob(16))), w.id, 'demo', 'promo_credit', ?, w.balance_santim + ?,
+        'welcome-bonus:' || ?, 'system', 'registration'
+      FROM wallets w WHERE w.user_id = ? AND w.wallet_kind = 'demo'`)
+      .bind(WELCOME_BONUS_SANTIM, WELCOME_BONUS_SANTIM, userId, userId),
+  ];
+}
+
 async function storeTelegramContact(message: { chat?: { id?: number }; from?: { id?: number; username?: string; first_name?: string; last_name?: string; language_code?: string }; contact?: { user_id?: number; phone_number?: string; first_name?: string } }, env: Env, origin: string): Promise<void> {
   const telegramId = message.from?.id;
   const phone = message.contact?.phone_number?.trim();
@@ -1387,14 +1398,17 @@ async function storeTelegramContact(message: { chat?: { id?: number }; from?: { 
     last_name = excluded.last_name, updated_at = CURRENT_TIMESTAMP RETURNING id`).bind(telegramId, username, firstName, lastName, language).first<{ id: number }>();
   if (!user) throw new Error('Could not link Telegram contact');
   const encrypted = await encryptContact(phone, env.SESSION_SECRET);
-  await env.DB.prepare(`INSERT INTO user_contacts (user_id, phone_ciphertext, shared_at) VALUES (?, ?, CURRENT_TIMESTAMP)
-    ON CONFLICT(user_id) DO UPDATE SET phone_ciphertext = excluded.phone_ciphertext, shared_at = CURRENT_TIMESTAMP`).bind(user.id, encrypted).run();
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO user_contacts (user_id, phone_ciphertext, shared_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(user_id) DO UPDATE SET phone_ciphertext = excluded.phone_ciphertext, shared_at = CURRENT_TIMESTAMP`).bind(user.id, encrypted),
+    ...welcomeBonusStatements(env, user.id),
+  ]);
   if (typeof message.chat?.id === 'number' && env.TELEGRAM_BOT_TOKEN) {
     await telegramApi(env.TELEGRAM_BOT_TOKEN, 'sendMessage', {
       chat_id: message.chat.id,
       text: botText.contactLinked[language],
       parse_mode: 'HTML',
-      reply_markup: { inline_keyboard: [[{ text: botButtons[language].login, web_app: { url: `${origin}/?page=account` } }]] },
+      reply_markup: { inline_keyboard: [[{ text: botButtons[language].play, web_app: { url: origin } }]] },
     });
     await telegramApi(env.TELEGRAM_BOT_TOKEN, 'sendMessage', {
       chat_id: message.chat.id,

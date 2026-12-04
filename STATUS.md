@@ -4,7 +4,7 @@ Updated: 2026-11-18
 
 ## Current product
 
-DIRE BET is a free-play web app that can also open as a Telegram Mini App. Guest users can play practice games locally. Telegram sign-in plus sharing the user's own contact completes registration for online rooms. A username and 8-digit PIN can optionally be set for web sign-in.
+DIRE BET is a free-play web app that can also open as a Telegram Mini App. Guest users can play practice games locally. Telegram sign-in plus sharing the user's own contact completes registration for online rooms; no username or PIN is required. A username and 8-digit PIN can optionally be set later for web sign-in. New players receive a one-time 50 Birr demo welcome bonus when their contact is first linked, including existing registered players backfilled by migration `0014_welcome_bonus.sql`.
 
 ## Games
 
@@ -35,7 +35,7 @@ DIRE BET is a free-play web app that can also open as a Telegram Mini App. Guest
 
 - Live site: `https://dire-bet.sophionasm.workers.dev`.
 - Existing Worker: `dire-bet`; D1: `dire-bet-db`.
-- Migrations `0001_core.sql` through `0004_wallet_preview_workflows.sql` are applied remotely. Migration 0004 adds the preview wallet schema and seeds both demo payment methods with receiving number `0956870660`; it does not enable real payments.
+- Migrations `0001_core.sql` through `0014_welcome_bonus.sql` are applied remotely. Migration 0004 adds the preview wallet schema and seeds both demo payment methods with receiving number `0956870660`; it does not enable real payments. Migration `0014_welcome_bonus.sql` adds the 50 Birr demo welcome bonus trigger and backfilled 10 existing contact-linked players.
 - Deployment keeps `REAL_MONEY_ENABLED=false`, `DEMO_MODE=true` and sets `SUPER_ADMIN_TELEGRAM_ID` to the owner's personal Telegram ID only; the bot ID is not used.
 - The new Telegram contact registration, wallet preview flows and online rooms still need a live two-account user check.
 
