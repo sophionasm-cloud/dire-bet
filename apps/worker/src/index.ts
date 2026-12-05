@@ -7,9 +7,11 @@ import { Matchmaker } from './public-marketplace';
 import { isMarketplaceGame } from './marketplace';
 import { addisWeekStart } from './agent-report';
 import { freePlayEligibilityError, moneyActivationRecorded, moneyEligibilityError } from './activation';
-import { verifyDepositTransaction } from './bank-verifier';
 import { telegramApi } from './telegram';
 import { scheduleMoneyRequestNotification } from './money-notifications';
+import { loadCheckerSettings, parseCheckerSettingsInput, runDepositCheck, runPendingDepositChecks, saveCheckerSettings, testReceiptLink } from './deposit-checker';
+import { answerDepositCallback, depositDecisionText, editDepositMessage, notifyManualDepositDecision, notifyNewDeposit, type DepositNotice } from './deposit-notifications';
+import { normalizeReference } from './receipt-parser';
 export { moneyActivationRecorded } from './activation';
 
 interface Env {
@@ -31,6 +33,7 @@ interface Env {
   SETUP_KEY?: string;
   SUPER_ADMIN_TELEGRAM_ID?: string;
   NOTIFY_CHAT_IDS?: string;
+  PUBLIC_ORIGIN?: string;
 }
 
 const enc = new TextEncoder();
@@ -1093,14 +1096,152 @@ function botContactKeyboard(lang: BotLanguage) {
   };
 }
 
-async function handleTelegramWebhook(request: Request, env: Env): Promise<Response> {
+type TelegramCallbackQuery = {
+  id?: string;
+  from?: { id?: number; first_name?: string; username?: string };
+  message?: { message_id?: number; chat?: { id?: number } };
+  data?: string;
+};
+
+async function handleDepositCallback(callback: TelegramCallbackQuery, env: Env, ctx?: ExecutionContext): Promise<Response> {
+  const callbackId = typeof callback.id === 'string' ? callback.id : '';
+  const match = (typeof callback.data === 'string' ? callback.data : '').match(/^dep:(approve|reject):([A-Za-z0-9-]+)$/);
+  if (!match) {
+    await answerDepositCallback(env, callbackId, 'This button is no longer supported.', true);
+    return json({ ok: true });
+  }
+  const action = match[1] as 'approve' | 'reject';
+  const depositId = match[2];
+  const telegramId = callback.from?.id;
+  if (!env.SUPER_ADMIN_TELEGRAM_ID || !Number.isSafeInteger(telegramId) || String(telegramId) !== env.SUPER_ADMIN_TELEGRAM_ID) {
+    await answerDepositCallback(env, callbackId, 'Only the registered Super Admin can approve or reject deposits.', true);
+    return json({ ok: true });
+  }
+  const admin = await env.DB.prepare('SELECT id, first_name, username, web_username FROM users WHERE telegram_id = ? AND status = ?')
+    .bind(telegramId, 'active')
+    .first<{ id: number; first_name: string; username: string | null; web_username: string | null }>();
+  if (!admin) {
+    await answerDepositCallback(env, callbackId, 'This Telegram account is not registered as an active admin.', true);
+    return json({ ok: true });
+  }
+  const deposit = await env.DB.prepare(`SELECT d.id, d.user_id, d.status, d.wallet_kind, d.simulation_only, d.provider,
+    d.amount_santim, d.provider_reference, d.created_at, u.first_name, u.username, u.web_username
+    FROM deposit_requests d JOIN users u ON u.id = d.user_id WHERE d.id = ?`)
+    .bind(depositId)
+    .first<{
+      id: string; user_id: number; status: string; wallet_kind: string; simulation_only: number; provider: 'telebirr' | 'ebirr';
+      amount_santim: number; provider_reference: string | null; created_at: string;
+      first_name: string; username: string | null; web_username: string | null;
+    }>();
+  if (!deposit) {
+    await answerDepositCallback(env, callbackId, 'Deposit not found.', true);
+    return json({ ok: true });
+  }
+  const notice: DepositNotice = {
+    depositId: deposit.id,
+    userId: deposit.user_id,
+    player: deposit.web_username || (deposit.username ? `@${deposit.username}` : deposit.first_name),
+    amountSantim: deposit.amount_santim,
+    provider: deposit.provider,
+    reference: deposit.provider_reference,
+    createdAt: deposit.created_at,
+  };
+  const adminName = admin.web_username || (admin.username ? `@${admin.username}` : admin.first_name);
+  if (!['pending', 'needs_info'].includes(deposit.status)) {
+    await answerDepositCallback(env, callbackId, 'This deposit was already reviewed.', false);
+    if (Number.isSafeInteger(callback.message?.message_id) && Number.isSafeInteger(callback.message?.chat?.id)) {
+      await editDepositMessage(
+        env,
+        callback.message!.chat!.id!,
+        callback.message!.message_id!,
+        depositDecisionText(notice, deposit.status === 'approved' ? 'approved' : 'rejected', 'already reviewed', ''),
+      );
+    }
+    return json({ ok: true });
+  }
+  const mode = await walletMode(env);
+  if (!mode) {
+    await answerDepositCallback(env, callbackId, 'Wallet requests are unavailable until required approvals are recorded.', true);
+    return json({ ok: true });
+  }
+  const walletKind = mode === 'real' ? 'real' : 'demo';
+  const simulationOnly = mode === 'simulation' ? 1 : 0;
+  if (deposit.wallet_kind !== walletKind || deposit.simulation_only !== simulationOnly) {
+    await answerDepositCallback(env, callbackId, 'This deposit belongs to a different wallet mode.', true);
+    return json({ ok: true });
+  }
+  if (action === 'approve' && mode === 'real') {
+    const eligibility = await moneyEligibilityError(env, deposit.user_id);
+    if (eligibility) {
+      await answerDepositCallback(env, callbackId, eligibility, true);
+      return json({ ok: true });
+    }
+    if (!(await depositProofCanBeReviewed(env, deposit.id))) {
+      await answerDepositCallback(env, callbackId, 'A readable receipt photo or payment SMS is required before approving this deposit.', true);
+      return json({ ok: true });
+    }
+  }
+  const newStatus = action === 'approve' ? 'approved' : 'rejected';
+  const reason = `${newStatus === 'approved' ? 'Approved' : 'Rejected'} from Telegram by ${adminName}`;
+  let result: D1Result;
+  try {
+    result = await env.DB.prepare(`UPDATE deposit_requests
+      SET status = ?, review_reason = ?, reviewed_by = ?, reviewed_at = CURRENT_TIMESTAMP,
+        verification_status = ?, decided_by = ?, decided_at = CURRENT_TIMESTAMP, decision_note = ?
+      WHERE id = ? AND status IN ('pending','needs_info')`)
+      .bind(
+        newStatus,
+        reason,
+        String(admin.id),
+        newStatus === 'approved' ? 'approved_manual' : 'rejected_manual',
+        String(admin.id),
+        reason,
+        deposit.id,
+      )
+      .run();
+  } catch {
+    await answerDepositCallback(env, callbackId, 'The review could not be saved. No balance was changed.', true);
+    return json({ ok: true });
+  }
+  if (!result.meta.changes) {
+    await answerDepositCallback(env, callbackId, 'This deposit was already reviewed.', false);
+    return json({ ok: true });
+  }
+  const task = notifyManualDepositDecision(env, notice, newStatus, adminName, reason).catch(() => undefined);
+  if (ctx) ctx.waitUntil(task); else void task;
+  await recordAdminAudit(
+    env,
+    admin.id,
+    newStatus === 'approved' ? 'DEPOSIT_APPROVED_TELEGRAM' : 'DEPOSIT_REJECTED_TELEGRAM',
+    'deposit',
+    deposit.id,
+    { status: deposit.status },
+    { status: newStatus },
+  ).catch(() => undefined);
+  await answerDepositCallback(env, callbackId, newStatus === 'approved' ? 'Deposit approved and credited.' : 'Deposit rejected.', false);
+  if (Number.isSafeInteger(callback.message?.message_id) && Number.isSafeInteger(callback.message?.chat?.id)) {
+    await editDepositMessage(
+      env,
+      callback.message!.chat!.id!,
+      callback.message!.message_id!,
+      depositDecisionText(notice, newStatus, adminName, reason),
+    );
+  }
+  return json({ ok: true });
+}
+
+async function handleTelegramWebhook(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_WEBHOOK_SECRET) return json({ error: 'Bot is not configured' }, 503);
   if (request.headers.get('X-Telegram-Bot-Api-Secret-Token') !== env.TELEGRAM_WEBHOOK_SECRET) return json({ error: 'Unauthorized' }, 401);
   const bytes = await request.arrayBuffer();
   if (bytes.byteLength > MAX_WEBHOOK_BYTES) return json({ error: 'Request too large' }, 413);
   const text = new TextDecoder().decode(bytes);
-  let update: { message?: { text?: string; chat?: { id?: number }; from?: { id?: number; username?: string; first_name?: string; last_name?: string; language_code?: string }; contact?: { user_id?: number; phone_number?: string; first_name?: string } } };
+  let update: {
+    message?: { text?: string; chat?: { id?: number }; from?: { id?: number; username?: string; first_name?: string; last_name?: string; language_code?: string }; contact?: { user_id?: number; phone_number?: string; first_name?: string } };
+    callback_query?: TelegramCallbackQuery;
+  };
   try { update = JSON.parse(text) as typeof update; } catch { return json({ ok: true }); }
+  if (update.callback_query) return handleDepositCallback(update.callback_query, env, ctx);
   const message = update.message;
   if (message?.contact) {
     await storeTelegramContact(message, env, new URL(request.url).origin);
@@ -1459,6 +1600,11 @@ function reviewFlags(value: string | null): string[] {
   } catch { return []; }
 }
 
+function safeJsonParse<T = unknown>(value: string | null): T | null {
+  if (!value) return null;
+  try { return JSON.parse(value) as T; } catch { return null; }
+}
+
 function validIdempotencyKey(value: unknown): string | null {
   return typeof value === 'string' && /^[A-Za-z0-9-]{16,80}$/.test(value) ? value : null;
 }
@@ -1648,17 +1794,9 @@ async function createRealDeposit(request: Request, env: Env, userId: number, ctx
   }
 
   const walletKind = mode === 'real' ? 'real' : 'demo';
-  const verification = reference
-    ? await verifyDepositTransaction(env, {
-        provider,
-        reference,
-        expectedAmountSantim: amount * 100,
-        extractedSms,
-        walletKind,
-        simulationOnly: mode === 'simulation',
-      })
-    : { verified: false, autoApprove: false, status: 'pending' as const, reason: 'No transaction reference was found in the SMS; queued for manual admin review.' };
-  if (verification.duplicate) return json({ error: verification.error || 'That transaction reference was already submitted.' }, 409);
+  const checkerSettings = await loadCheckerSettings(env);
+  const verificationStatus = checkerSettings.mode === 'off' ? 'not_checked' : 'pending_check';
+  const normalizedReference = normalizeReference(reference);
 
   const flags: string[] = [];
   if (!extractedSms) flags.push('unreadable_sms');
@@ -1671,17 +1809,32 @@ async function createRealDeposit(request: Request, env: Env, userId: number, ctx
   const id = `DP-${Date.now().toString(36).toUpperCase()}-${randomCode(4)}`;
   const senderCiphertext = senderPhone ? await encryptContact(senderPhone, env.SESSION_SECRET || '') : null;
   const smsCiphertext = await encryptContact(confirmationSms, env.SESSION_SECRET || '');
-  const statements = [env.DB.prepare(`INSERT INTO deposit_requests
-    (id, user_id, wallet_kind, simulation_only, provider, amount_santim, provider_reference, status, idempotency_key, sender_phone_ciphertext, proof_method, confirmation_sms_ciphertext, sms_sha256, review_flags)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, 'sms', ?, ?, ?)`)
-    .bind(id, userId, walletKind, mode === 'simulation' ? 1 : 0, provider, amount * 100, reference, idempotencyKey, senderCiphertext, smsCiphertext, smsHash, flags.length ? JSON.stringify(flags) : null)];
-  if (verification.autoApprove) {
-    statements.push(env.DB.prepare(`UPDATE deposit_requests SET status = 'approved', reviewed_by = 'system:auto-verified', reviewed_at = CURRENT_TIMESTAMP, review_reason = ? WHERE id = ? AND status = 'pending'`).bind(verification.reason, id));
+  try {
+    await env.DB.prepare(`INSERT INTO deposit_requests
+      (id, user_id, wallet_kind, simulation_only, provider, amount_santim, provider_reference, provider_reference_normalized,
+       status, verification_status, idempotency_key, sender_phone_ciphertext, proof_method, confirmation_sms_ciphertext, sms_sha256, review_flags)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, 'sms', ?, ?, ?)`)
+      .bind(id, userId, walletKind, mode === 'simulation' ? 1 : 0, provider, amount * 100, reference, normalizedReference,
+        verificationStatus, idempotencyKey, senderCiphertext, smsCiphertext, smsHash, flags.length ? JSON.stringify(flags) : null)
+      .run();
+  } catch { return json({ error: 'That request could not be saved. Check whether its payment SMS or reference was already used.' }, 409); }
+
+  const playerRow = await env.DB.prepare('SELECT first_name, username, web_username FROM users WHERE id = ?').bind(userId)
+    .first<{ first_name: string; username: string | null; web_username: string | null }>().catch(() => null);
+  const notice: DepositNotice = {
+    depositId: id,
+    userId,
+    player: playerRow?.web_username || (playerRow?.username ? `@${playerRow.username}` : playerRow?.first_name || `User ${userId}`),
+    amountSantim: amount * 100,
+    provider,
+    reference,
+    createdAt: new Date().toISOString(),
+  };
+  if (ctx) {
+    ctx.waitUntil(notifyNewDeposit(env, notice, checkerSettings.mode).catch(() => undefined));
+    if (checkerSettings.mode !== 'off') ctx.waitUntil(runDepositCheck(env, id).catch(() => undefined));
   }
-  try { await env.DB.batch(statements); }
-  catch { return json({ error: 'That request could not be saved. Check whether its payment SMS was already used.' }, 409); }
-  scheduleMoneyRequestNotification(ctx, env, { type: 'deposit', amount, requestId: id });
-  return json({ requestId: id, status: verification.autoApprove ? 'approved' : 'pending', verified: verification.autoApprove, autoApproved: verification.autoApprove, simulationOnly: mode === 'simulation' }, 201);
+  return json({ requestId: id, status: 'pending', verificationStatus, verified: false, autoApproved: false, simulationOnly: mode === 'simulation' }, 201);
 }
 
 async function createRealWithdrawal(request: Request, env: Env, userId: number, ctx?: ExecutionContext): Promise<Response> {
@@ -1732,11 +1885,17 @@ async function adminWalletList(env: Env, adminId: number, kind: 'deposits' | 'wi
   const simulationOnly = mode === 'simulation' ? 1 : 0;
   if (kind === 'deposits') {
     const rows = await env.DB.prepare(`SELECT d.id, d.user_id, d.provider, d.amount_santim, d.provider_reference, d.status, d.review_reason, d.created_at, d.reviewed_at,
-      d.simulation_only, u.first_name, u.username, u.web_username, d.proof_method, d.review_flags, EXISTS(SELECT 1 FROM receipt_blobs b WHERE b.deposit_request_id = d.id) AS has_receipt,
+      d.simulation_only, d.verification_status, d.decided_by, d.decided_at, d.decision_note,
+      v.verdict AS verification_verdict, v.reason_codes AS verification_reason_codes, v.receipt_url AS verification_receipt_url, v.attempts AS verification_attempts,
+      u.first_name, u.username, u.web_username, d.proof_method, d.review_flags, EXISTS(SELECT 1 FROM receipt_blobs b WHERE b.deposit_request_id = d.id) AS has_receipt,
       CASE WHEN d.confirmation_sms_ciphertext IS NOT NULL THEN 1 ELSE 0 END AS has_sms
-      FROM deposit_requests d JOIN users u ON u.id = d.user_id WHERE d.wallet_kind = ? AND d.simulation_only = ? ORDER BY d.created_at DESC LIMIT 100`).bind(walletKind, simulationOnly).all<{
+      FROM deposit_requests d JOIN users u ON u.id = d.user_id
+      LEFT JOIN deposit_verifications v ON v.deposit_id = d.id
+      WHERE d.wallet_kind = ? AND d.simulation_only = ? ORDER BY d.created_at DESC LIMIT 100`).bind(walletKind, simulationOnly).all<{
         id: string; user_id: number; provider: PaymentProvider; amount_santim: number; provider_reference: string | null; status: string; review_reason: string | null; created_at: string; reviewed_at: string | null;
-        simulation_only: number; first_name: string; username: string | null; web_username: string | null; proof_method: 'receipt' | 'sms'; review_flags: string | null; has_receipt: number; has_sms: number;
+        simulation_only: number; verification_status: string; decided_by: string | null; decided_at: string | null; decision_note: string | null;
+        verification_verdict: string | null; verification_reason_codes: string | null; verification_receipt_url: string | null; verification_attempts: number | null;
+        first_name: string; username: string | null; web_username: string | null; proof_method: 'receipt' | 'sms'; review_flags: string | null; has_receipt: number; has_sms: number;
       }>();
     const details = await Promise.all(rows.results.map(async (row) => {
       const protectedFields = await env.DB.prepare('SELECT sender_phone_ciphertext, confirmation_sms_ciphertext FROM deposit_requests WHERE id = ?').bind(row.id).first<{ sender_phone_ciphertext: string | null; confirmation_sms_ciphertext: string | null }>();
@@ -1748,7 +1907,21 @@ async function adminWalletList(env: Env, adminId: number, kind: 'deposits' | 'wi
           confirmationSmsPreview = sms.length > 140 ? `${sms.slice(0, 140)}…` : sms;
         }
       } catch { /* The request remains visible without its protected field. */ }
-      return { ...row, player: row.web_username || (row.username ? `@${row.username}` : row.first_name), amount: row.amount_santim / 100, senderPhone, confirmationSmsPreview, flags: reviewFlags(row.review_flags), simulationOnly: row.simulation_only === 1 };
+      return {
+        ...row,
+        player: row.web_username || (row.username ? `@${row.username}` : row.first_name),
+        amount: row.amount_santim / 100,
+        senderPhone,
+        confirmationSmsPreview,
+        flags: reviewFlags(row.review_flags),
+        simulationOnly: row.simulation_only === 1,
+        verification: row.verification_verdict ? {
+          verdict: row.verification_verdict,
+          reasonCodes: reviewFlags(row.verification_reason_codes),
+          receiptUrl: row.verification_receipt_url,
+          attempts: row.verification_attempts || 0,
+        } : null,
+      };
     }));
     return json({ requests: details, count: details.length, simulationOnly: mode === 'simulation' });
   }
@@ -1790,7 +1963,7 @@ async function adminWalletSummary(env: Env): Promise<Response> {
     completedWithdrawals: withdrawals?.completed || 0, totalWithdrawalAmount: (withdrawals?.total_santim || 0) / 100 });
 }
 
-async function reviewWalletRequest(request: Request, env: Env, adminId: number, kind: 'deposits' | 'withdrawals', id: string): Promise<Response> {
+async function reviewWalletRequest(request: Request, env: Env, adminId: number, kind: 'deposits' | 'withdrawals', id: string, ctx?: ExecutionContext): Promise<Response> {
   if (!sameOrigin(request)) return json({ error: 'Origin rejected' }, 403);
   const input = await request.json().catch(() => null) as { status?: unknown; reason?: unknown; paymentReference?: unknown } | null;
   if (!input || typeof input.status !== 'string') return json({ error: 'Choose a valid review action.' }, 400);
@@ -1820,9 +1993,13 @@ async function reviewWalletRequest(request: Request, env: Env, adminId: number, 
   let result: D1Result;
   try {
     result = kind === 'deposits'
-      ? await env.DB.prepare(`UPDATE deposit_requests SET status = ?, review_reason = ?, reviewed_by = ?, reviewed_at = CURRENT_TIMESTAMP
+      ? await env.DB.prepare(`UPDATE deposit_requests SET status = ?, review_reason = ?, reviewed_by = ?, reviewed_at = CURRENT_TIMESTAMP,
+          verification_status = CASE WHEN ? = 'approved' THEN 'approved_manual' WHEN ? = 'rejected' THEN 'rejected_manual' ELSE verification_status END,
+          decided_by = CASE WHEN ? IN ('approved','rejected') THEN ? ELSE decided_by END,
+          decided_at = CASE WHEN ? IN ('approved','rejected') THEN CURRENT_TIMESTAMP ELSE decided_at END,
+          decision_note = CASE WHEN ? IN ('approved','rejected') THEN ? ELSE decision_note END
           WHERE id = ? AND wallet_kind = ? AND simulation_only = ? AND status = ?`)
-        .bind(input.status, reason || null, String(adminId), id, walletKind, simulationOnly, old.status).run()
+        .bind(input.status, reason || null, String(adminId), input.status, input.status, input.status, String(adminId), input.status, input.status, reason || null, id, walletKind, simulationOnly, old.status).run()
       : await env.DB.prepare(`UPDATE withdrawal_requests SET status = ?, review_reason = ?, reviewed_by = ?,
           approved_by = CASE WHEN ? = 'approved' THEN ? ELSE approved_by END,
           paid_at = CASE WHEN ? = 'paid' THEN CURRENT_TIMESTAMP ELSE paid_at END,
@@ -1832,6 +2009,28 @@ async function reviewWalletRequest(request: Request, env: Env, adminId: number, 
         .bind(input.status, reason || null, String(adminId), input.status, String(adminId), input.status, input.status, paymentReference || null, id, walletKind, simulationOnly, old.status).run();
   } catch { return json({ error: 'The review could not be saved. No status or balance was changed.' }, 409); }
   if (!result.meta.changes) return json({ error: 'This request has already been reviewed.' }, 409);
+  if (kind === 'deposits' && (input.status === 'approved' || input.status === 'rejected')) {
+    const info = await env.DB.prepare(`SELECT d.amount_santim, d.provider, d.provider_reference, d.created_at,
+      u.first_name, u.username, u.web_username FROM deposit_requests d JOIN users u ON u.id = d.user_id WHERE d.id = ?`)
+      .bind(id).first<{ amount_santim: number; provider: 'telebirr' | 'ebirr'; provider_reference: string | null; created_at: string; first_name: string; username: string | null; web_username: string | null }>()
+      .catch(() => null);
+    const admin = await env.DB.prepare('SELECT first_name, username, web_username FROM users WHERE id = ?').bind(adminId)
+      .first<{ first_name: string; username: string | null; web_username: string | null }>().catch(() => null);
+    if (info) {
+      const notice: DepositNotice = {
+        depositId: id,
+        userId: old.user_id,
+        player: info.web_username || (info.username ? `@${info.username}` : info.first_name),
+        amountSantim: info.amount_santim,
+        provider: info.provider,
+        reference: info.provider_reference,
+        createdAt: info.created_at,
+      };
+      const adminName = admin?.web_username || (admin?.username ? `@${admin.username}` : admin?.first_name || `Admin ${adminId}`);
+      const task = notifyManualDepositDecision(env, notice, input.status, adminName, reason).catch(() => undefined);
+      if (ctx) ctx.waitUntil(task); else void task;
+    }
+  }
   return json({ ok: true, status: input.status, simulationOnly: mode === 'simulation', balanceChanged: (kind === 'deposits' && input.status === 'approved') || (kind === 'withdrawals' && input.status === 'rejected') });
 }
 
@@ -1968,6 +2167,57 @@ async function agentDashboard(env: Env, userId: number): Promise<Response> {
     referrals: referrals.results.map((row) => ({ name: row.web_username || (row.username ? `@${row.username}` : row.first_name), joinedAt: row.created_at })) });
 }
 
+async function adminCheckerSettings(env: Env): Promise<Response> {
+  return json({ settings: await loadCheckerSettings(env) });
+}
+
+async function updateAdminCheckerSettings(request: Request, env: Env, adminId: number): Promise<Response> {
+  if (!sameOrigin(request)) return json({ error: 'Origin rejected' }, 403);
+  const input = await request.json().catch(() => null);
+  const parsed = parseCheckerSettingsInput(input);
+  if (!parsed.ok) return json({ error: parsed.error }, 400);
+  const before = await loadCheckerSettings(env);
+  try {
+    await saveCheckerSettings(env, parsed.settings, String(adminId));
+  } catch {
+    return json({ error: 'The checker settings could not be saved.' }, 409);
+  }
+  await recordAdminAudit(env, adminId, 'DEPOSIT_CHECKER_SETTINGS_UPDATED', 'deposit_checker_settings', '1', before, parsed.settings).catch(() => undefined);
+  return json({ ok: true, settings: parsed.settings });
+}
+
+async function testAdminReceiptLink(request: Request, env: Env, adminId: number): Promise<Response> {
+  if (!sameOrigin(request)) return json({ error: 'Origin rejected' }, 403);
+  const input = await request.json().catch(() => null) as { url?: unknown } | null;
+  const rawUrl = typeof input?.url === 'string' ? input.url.trim() : '';
+  if (!rawUrl || rawUrl.length > 2048) return json({ error: 'Paste a receipt link under 2,048 characters.' }, 400);
+  const result = await testReceiptLink(env, rawUrl);
+  await recordAdminAudit(env, adminId, 'RECEIPT_LINK_TESTED', 'receipt_link', 'dry-run', null, {
+    ok: result.ok,
+    reasonCodes: result.reasonCodes || [],
+  }).catch(() => undefined);
+  return json(result);
+}
+
+async function recheckDeposit(request: Request, env: Env, adminId: number, id: string): Promise<Response> {
+  if (!sameOrigin(request)) return json({ error: 'Origin rejected' }, 403);
+  const mode = await walletMode(env);
+  if (!mode) return json({ error: 'Wallet requests are unavailable until required approvals are recorded.' }, 403);
+  const walletKind = mode === 'real' ? 'real' : 'demo';
+  const simulationOnly = mode === 'simulation' ? 1 : 0;
+  const row = await env.DB.prepare('SELECT id, wallet_kind, simulation_only, status, verification_status FROM deposit_requests WHERE id = ?')
+    .bind(id)
+    .first<{ id: string; wallet_kind: string; simulation_only: number; status: string; verification_status: string }>();
+  if (!row) return json({ error: 'Deposit not found.' }, 404);
+  if (row.wallet_kind !== walletKind || row.simulation_only !== simulationOnly) return json({ error: 'This request belongs to a different wallet mode.' }, 409);
+  if (!['pending', 'needs_info'].includes(row.status)) return json({ error: 'Only pending deposits can be re-checked.' }, 409);
+  const outcome = await runDepositCheck(env, id, { force: true, notify: true });
+  await recordAdminAudit(env, adminId, 'DEPOSIT_RECHECKED', 'deposit', id,
+    { status: row.status, verificationStatus: row.verification_status },
+    { verdict: outcome.verdict, reasonCodes: outcome.reasonCodes }).catch(() => undefined);
+  return json({ ok: outcome.ok, outcome });
+}
+
 async function handleWalletAndStaff(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response | null> {
   const url = new URL(request.url);
   if (url.pathname === '/api/wallet/settings' && request.method === 'GET') return publicPaymentSettings(env);
@@ -1996,8 +2246,13 @@ async function handleWalletAndStaff(request: Request, env: Env, ctx?: ExecutionC
     if (url.pathname === '/api/admin/wallet/settings' && request.method === 'GET') return adminPaymentSettings(env);
     if (url.pathname === '/api/admin/wallet/settings' && request.method === 'PUT') return updateAdminPaymentSettings(request, env, adminId);
     if (url.pathname === '/api/admin/wallet/summary' && request.method === 'GET') return adminWalletSummary(env);
+    if (url.pathname === '/api/admin/wallet/checker' && request.method === 'GET') return adminCheckerSettings(env);
+    if (url.pathname === '/api/admin/wallet/checker' && request.method === 'PUT') return updateAdminCheckerSettings(request, env, adminId);
+    if (url.pathname === '/api/admin/wallet/checker/test' && request.method === 'POST') return testAdminReceiptLink(request, env, adminId);
     if (url.pathname === '/api/admin/wallet/deposits' && request.method === 'GET') return adminWalletList(env, adminId, 'deposits');
     if (url.pathname === '/api/admin/wallet/withdrawals' && request.method === 'GET') return adminWalletList(env, adminId, 'withdrawals');
+    const recheck = url.pathname.match(/^\/api\/admin\/wallet\/deposits\/([A-Za-z0-9-]+)\/recheck$/);
+    if (recheck && request.method === 'POST') return recheckDeposit(request, env, adminId, recheck[1]);
     const detail = url.pathname.match(/^\/api\/admin\/wallet\/(deposits|withdrawals)\/([A-Za-z0-9-]+)$/);
     if (detail && request.method === 'GET') {
       const mode = await walletMode(env);
@@ -2006,10 +2261,12 @@ async function handleWalletAndStaff(request: Request, env: Env, ctx?: ExecutionC
       const simulationOnly = mode === 'simulation' ? 1 : 0;
       if (detail[1] === 'deposits') {
         const row = await env.DB.prepare(`SELECT d.id, d.user_id, d.wallet_kind, d.simulation_only, d.provider, d.amount_santim, d.provider_reference, d.status, d.review_reason, d.created_at, d.reviewed_at,
+          d.verification_status, d.decided_by, d.decided_at, d.decision_note,
           u.first_name, u.username, u.web_username, d.sender_phone_ciphertext, d.proof_method, d.confirmation_sms_ciphertext, d.review_flags FROM deposit_requests d JOIN users u ON u.id = d.user_id
           WHERE d.id = ? AND d.wallet_kind = ? AND d.simulation_only = ?`).bind(detail[2], walletKind, simulationOnly).first<{
             id: string; user_id: number; provider: PaymentProvider; amount_santim: number; provider_reference: string | null; status: string; review_reason: string | null; created_at: string; reviewed_at: string | null;
-            wallet_kind: string; simulation_only: number; first_name: string; username: string | null; web_username: string | null; sender_phone_ciphertext: string | null; proof_method: 'receipt' | 'sms'; confirmation_sms_ciphertext: string | null; review_flags: string | null;
+            wallet_kind: string; simulation_only: number; verification_status: string; decided_by: string | null; decided_at: string | null; decision_note: string | null;
+            first_name: string; username: string | null; web_username: string | null; sender_phone_ciphertext: string | null; proof_method: 'receipt' | 'sms'; confirmation_sms_ciphertext: string | null; review_flags: string | null;
           }>();
         if (!row) return json({ error: 'Request not found.' }, 404);
         const { sender_phone_ciphertext: senderPhoneCiphertext, confirmation_sms_ciphertext: confirmationSmsCiphertext, review_flags: reviewFlagsJson, ...safeRow } = row;
@@ -2024,7 +2281,30 @@ async function handleWalletAndStaff(request: Request, env: Env, ctx?: ExecutionC
             receiptData = `data:${blob.content_type};base64,${await decryptContact(encrypted, env.SESSION_SECRET || '')}`;
           }
         } catch { /* Leave the receipt unavailable rather than exposing encrypted bytes. */ }
-        return json({ request: { ...safeRow, player: row.web_username || (row.username ? `@${row.username}` : row.first_name), amount: row.amount_santim / 100, senderPhone, receiptData, confirmationSms, flags: reviewFlags(reviewFlagsJson), simulationOnly: row.simulation_only === 1 } });
+        const verificationRow = await env.DB.prepare(`SELECT provider, receipt_url, fetched_at, http_status, parsed_json, checks_json,
+          verdict, reason_codes, attempts, raw_excerpt, created_at, updated_at FROM deposit_verifications WHERE deposit_id = ?`)
+          .bind(row.id).first<{
+            provider: string; receipt_url: string | null; fetched_at: string | null; http_status: number | null; parsed_json: string | null; checks_json: string | null;
+            verdict: string; reason_codes: string | null; attempts: number; raw_excerpt: string | null; created_at: string; updated_at: string;
+          }>().catch(() => null);
+        return json({
+          request: {
+            ...safeRow,
+            player: row.web_username || (row.username ? `@${row.username}` : row.first_name),
+            amount: row.amount_santim / 100,
+            senderPhone,
+            receiptData,
+            confirmationSms,
+            flags: reviewFlags(reviewFlagsJson),
+            simulationOnly: row.simulation_only === 1,
+            verification: verificationRow ? {
+              ...verificationRow,
+              parsed: safeJsonParse(verificationRow.parsed_json),
+              checks: safeJsonParse(verificationRow.checks_json) || [],
+              reasonCodes: reviewFlags(verificationRow.reason_codes),
+            } : null,
+          },
+        });
       }
       const row = await env.DB.prepare(`SELECT w.id, w.user_id, w.simulation_only, w.provider, w.amount_santim, w.status, w.review_reason, w.created_at, w.reviewed_at,
         w.destination_phone_ciphertext, w.account_holder_ciphertext, COALESCE(wallet.balance_santim, 0) AS balance_santim,
@@ -2042,7 +2322,7 @@ async function handleWalletAndStaff(request: Request, env: Env, ctx?: ExecutionC
       return json({ request: { ...safeRow, player: row.web_username || (row.username ? `@${row.username}` : row.first_name), amount: row.amount_santim / 100, balance: row.balance_santim / 100, destinationPhone, accountHolderName, simulationOnly: row.simulation_only === 1 } });
     }
     const review = url.pathname.match(/^\/api\/admin\/wallet\/(deposits|withdrawals)\/([A-Za-z0-9-]+)$/);
-    if (review && request.method === 'PATCH') return reviewWalletRequest(request, env, adminId, review[1] as 'deposits' | 'withdrawals', review[2]);
+    if (review && request.method === 'PATCH') return reviewWalletRequest(request, env, adminId, review[1] as 'deposits' | 'withdrawals', review[2], ctx);
     if (url.pathname === '/api/admin/agents' && request.method === 'GET') return adminAgents(env);
     if (url.pathname === '/api/admin/agents' && request.method === 'POST') return createAdminAgent(request, env, adminId);
     const agent = url.pathname.match(/^\/api\/admin\/agents\/([A-Za-z0-9-]+)$/);
@@ -2116,7 +2396,7 @@ async function handleRequest(request: Request, env: Env, ctx?: ExecutionContext)
     const marketRequest = new Request(`https://market/connect?gameId=${encodeURIComponent(gameId)}`, { method: 'GET', headers });
     return publicMarketplace(env).fetch(marketRequest);
   }
-  if (url.pathname === '/telegram/webhook' && request.method === 'POST') return handleTelegramWebhook(request, env);
+  if (url.pathname === '/telegram/webhook' && request.method === 'POST') return handleTelegramWebhook(request, env, ctx);
   if (url.pathname === '/telegram/setup' && request.method === 'POST') {
     if (!sameOrigin(request)) return json({ error: 'Origin rejected' }, 403);
     return setupTelegram(request, env);
@@ -2135,6 +2415,7 @@ export default {
     ctx.waitUntil(env.DB.prepare("DELETE FROM sessions WHERE expires_at < CURRENT_TIMESTAMP").run().then(() => undefined).catch(() => undefined));
     ctx.waitUntil(env.DB.prepare("DELETE FROM auth_sessions WHERE expires_at < CURRENT_TIMESTAMP OR (revoked_at IS NOT NULL AND revoked_at < datetime('now', '-7 days'))").run().then(() => undefined).catch(() => undefined));
     ctx.waitUntil(publicMarketplace(env).fetch('https://market/reconcile', { method: 'POST' }).then(() => undefined).catch(() => undefined));
+    ctx.waitUntil(runPendingDepositChecks(env).then(() => undefined).catch(() => undefined));
   },
 };
 
