@@ -87,3 +87,78 @@
 .payment-flags-detail{margin:0 0 12px}
 @media(max-width:520px){.wallet-receiving-row{flex-direction:column;align-items:stretch}.wallet-copy-button{justify-content:center}.payment-list-controls{width:100%}.payment-search{width:100%}}
 .wallet-submit-button:disabled{opacity:.5;filter:saturate(.6)}
+
+/* Automatic deposit checker */
+.payment-card-badges{display:flex;flex-direction:column;align-items:flex-end;gap:5px;flex:none}
+.payment-verification-badge{display:inline-flex;align-items:center;justify-content:center;min-height:22px;padding:3px 8px;border:1px solid #4a443b;border-radius:999px;background:#1a1815;color:#d9cfc0;font-size:9px;font-weight:700;letter-spacing:.03em;white-space:nowrap}
+.payment-verification-badge.good{border-color:#3f654d;background:#13251a;color:#a9e0bb}
+.payment-verification-badge.shadow{border-color:#6a552d;background:#241c0e;color:#f3c675}
+.payment-verification-badge.warn{border-color:#7a4a35;background:#2a1711;color:#ffc0a2}
+.payment-verification-badge.pending{border-color:#4c5b70;background:#141d29;color:#c6d9f3}
+.payment-verification-badge.bad{border-color:#6d3f3c;background:#281413;color:#f2b3ac}
+.payment-verification-badge.neutral{border-color:#403c36;background:#171614;color:#b7aea1}
+.payment-reason-list{display:grid;gap:4px;padding:8px 10px;border-left:2px solid #c28735;border-radius:0 8px 8px 0;background:#19150e;color:#e2c89d;font-size:9px;line-height:1.45}
+.payment-filter-row{display:flex;gap:6px;overflow-x:auto;padding:2px 0;scrollbar-width:thin}
+.payment-filter-row button{flex:none;min-height:34px;padding:0 10px;border:1px solid #38332c;border-radius:999px;background:#11100f;color:#b8aea1;font-size:9px;cursor:pointer}
+.payment-filter-row button.selected{border-color:#c88f3e;background:#241a0d;color:#f5c16f}
+.payment-checker-card{border:1px solid #40382c;border-radius:12px;background:linear-gradient(150deg,#17130d,#0d0d0c 55%);overflow:hidden}
+.payment-checker-card>summary{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 13px;cursor:pointer;list-style:none}
+.payment-checker-card>summary::-webkit-details-marker{display:none}
+.payment-checker-card>summary>span:first-child{display:grid;gap:3px;min-width:0}
+.payment-checker-card>summary strong{color:#f3ede4;font-size:11px}
+.payment-checker-card>summary small{color:#a99e8f;font-size:9px;line-height:1.45}
+.payment-checker-form{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:0 13px 13px}
+.payment-checker-form>label,.payment-checker-test>label{display:grid;gap:5px;color:#d4c9bb;font-size:9px}
+.payment-checker-form input,.payment-checker-form select,.payment-checker-form textarea,.payment-checker-test input{width:100%;min-width:0;min-height:40px;padding:8px 9px;border:1px solid #3a352d;border-radius:8px;background:#080808;color:#f6f0e7;font-size:11px}
+.payment-checker-form textarea{resize:vertical;line-height:1.45}
+.payment-checker-form select{cursor:pointer}
+.payment-checker-form input:focus,.payment-checker-form select:focus,.payment-checker-form textarea:focus,.payment-checker-test input:focus{border-color:#c38838;outline:2px solid #f6ae4933;outline-offset:0}
+.payment-checker-wide,.payment-checker-actions{grid-column:1/-1}
+.payment-checker-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.payment-checker-actions small{color:#948a7c;font-size:8px;line-height:1.4}
+.payment-checker-test{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:9px;padding:0 13px 13px;border-top:1px solid #2a2621;margin-top:2px;padding-top:12px}
+.payment-checker-test .secondary-button{min-height:40px;white-space:nowrap}
+.payment-checker-result{display:grid;gap:7px;margin:0 13px 13px;padding:10px 11px;border:1px solid #4d4433;border-radius:9px;background:#100f0d;font-size:9px;color:#cfc4b4}
+.payment-checker-result.ok{border-color:#3f654d;background:#101a13}
+.payment-checker-result.fail{border-color:#6d3f3c;background:#1c1110}
+.payment-checker-result>strong{color:#f3ede4;font-size:10px}
+.payment-checker-result dl{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:0}
+.payment-checker-result dl>div{min-width:0;padding:6px 7px;border:1px solid #2e2a24;border-radius:7px;background:#0b0b0a}
+.payment-checker-result dt{color:#91877a;font-size:8px;margin-bottom:2px}
+.payment-checker-result dd{margin:0;color:#efe7db;font-size:9px;overflow-wrap:anywhere}
+.payment-checker-result ul{margin:0;padding-left:16px;color:#ffc9ae;line-height:1.5}
+.payment-checker-result pre{margin:6px 0 0;max-height:180px;overflow:auto;white-space:pre-wrap;word-break:break-word;color:#bdb3a5;font-size:8px;line-height:1.4}
+.payment-detail-badges{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:10px}
+.payment-detail-decision{color:#978d80;font-size:8px}
+.payment-compare{display:grid;margin:8px 0 14px;border:1px solid #33302a;border-radius:10px;overflow:hidden}
+.payment-compare-row{display:grid;grid-template-columns:minmax(90px,.8fr) 1fr 1fr;gap:8px;padding:8px 9px;border-top:1px solid #2a2722;background:#0d0d0c;font-size:9px;line-height:1.4}
+.payment-compare-row:first-child{border-top:0}
+.payment-compare-row>span:first-child{color:#a59a8b;font-weight:600}
+.payment-compare-row>span:not(:first-child){color:#eee7dc;overflow-wrap:anywhere}
+.payment-compare-head{background:#17140f;color:#c9b48f;font-size:8px;text-transform:uppercase;letter-spacing:.05em}
+.payment-compare-head>span{color:#c9b48f!important;font-weight:700}
+.payment-compare-row.mismatch{background:#1d1210;box-shadow:inset 3px 0 #c26a4e}
+.payment-compare-row.mismatch>span:not(:first-child){color:#ffc1a7}
+.payment-check-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px;margin:0 0 12px}
+.payment-check-summary>div{min-width:0;display:grid;gap:3px;padding:8px;border:1px solid #302c26;border-radius:8px;background:#10100f}
+.payment-check-summary span{color:#8f8578;font-size:8px}
+.payment-check-summary strong{color:#f0e7da;font-size:9px;overflow-wrap:anywhere}
+.payment-reason-panel{padding:10px 11px;border:1px solid #65452f;border-radius:9px;background:#1c130e;color:#f0c7a8;font-size:9px;line-height:1.5}
+.payment-reason-panel strong{display:block;margin-bottom:5px;color:#f3b777}
+.payment-reason-panel ul{margin:0;padding-left:17px}
+.payment-checks{margin:10px 0;border:1px solid #33302a;border-radius:9px;background:#0e0e0d}
+.payment-checks>summary{padding:9px 10px;color:#d8cbb8;font-size:9px;cursor:pointer}
+.payment-checks ul{display:grid;gap:6px;margin:0;padding:0 10px 10px;list-style:none}
+.payment-checks li{display:grid;gap:3px;padding:7px 8px;border:1px solid #2c2924;border-radius:7px;background:#0a0a09;font-size:9px;line-height:1.4}
+.payment-checks li.pass{border-color:#324a39}
+.payment-checks li.fail{border-color:#5c3b31;background:#160f0d}
+.payment-checks li>span{color:#e9e1d5}
+.payment-checks li.pass>span{color:#b9ddc3}
+.payment-checks li.fail>span{color:#ffc1a7}
+.payment-checks small{color:#948a7c;font-size:8px;overflow-wrap:anywhere}
+.payment-checks pre{margin:0 10px 10px;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-word;color:#b8aea0;font-size:8px;line-height:1.4}
+.payment-receipt-link{margin:9px 0}
+.payment-receipt-link a{display:inline-flex;min-height:38px;align-items:center;padding:0 12px;border:1px solid #6d552c;border-radius:8px;background:#21180c;color:#f5c16f;font-size:9px;text-decoration:none}
+.payment-receipt-link a:hover{background:#2b2010}
+@media(max-width:760px){.payment-checker-form{grid-template-columns:1fr}.payment-checker-wide,.payment-checker-actions{grid-column:1}.payment-checker-test{grid-template-columns:1fr}.payment-check-summary{grid-template-columns:1fr 1fr}.payment-compare-row{grid-template-columns:1fr 1fr}.payment-compare-row>span:first-child{grid-column:1/-1;color:#b9a98f}.payment-compare-head>span:first-child{grid-column:auto}}
+@media(max-width:520px){.payment-card-badges{max-width:44%}.payment-filter-row button{font-size:8px}.payment-check-summary{grid-template-columns:1fr}.payment-compare-row{grid-template-columns:1fr}.payment-compare-row>span:first-child{grid-column:auto}.payment-checker-result dl{grid-template-columns:1fr}}
