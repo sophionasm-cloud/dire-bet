@@ -3,6 +3,7 @@ import type { GameId } from '@dire-bet/shared';
 import type { TranslationKey } from '../i18n';
 import type { MarketplaceRoom, MarketplaceSettings, RoomConfig } from './marketplaceTypes';
 import { PlayerAvatar } from './PlayerAvatar';
+import ReferralCard from '../referral/ReferralCard';
 
 export type RoomAlertPrefs = { enabled: boolean; minEtb: number; maxEtb: number };
 
@@ -447,6 +448,7 @@ export default function PublicRoomLobby({ gameId, token, t, displayName, avatarU
         </button>
       </div>
     </div>
+    <ReferralCard token={token} t={t} compact />
     {notifModalOpen && (
       <div className="scrim notif-modal-scrim" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && !notifSaving && setNotifModalOpen(false)}>
         <section className="notif-settings-modal" role="dialog" aria-modal="true" aria-labelledby="notif-settings-title">

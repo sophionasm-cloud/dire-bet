@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { TranslationKey } from '../i18n';
+import ReferralCard from '../referral/ReferralCard';
 
 type ProviderId = 'telebirr' | 'ebirr';
 type Provider = {
@@ -235,6 +236,7 @@ export default function WalletApp({ t, token, initialView, onInitialViewConsumed
     <div className="wallet-hero-card"><div className="wallet-card-top"><div><span>{t('walletTitle')}</span><small>{t('demoCredits')}</small></div><span className="wallet-hero-icon"><WalletIcon name="wallet"/></span></div><strong>{balance === null ? t('unavailable') : balance.toLocaleString()}</strong><span className="wallet-credit-unit">{t('etb')}</span><span className="wallet-practice-badge">{moneyEnabled ? t('walletAvailable') : t('walletLocked')}</span></div>
     <div className="wallet-action-grid"><button className="wallet-action-card primary" disabled={!token || !moneyEnabled} onClick={openDeposit}><WalletIcon name="deposit"/><strong>{t('deposit')}</strong></button><button className="wallet-action-card" disabled={!token || !moneyEnabled} onClick={openWithdrawal}><WalletIcon name="withdraw"/><strong>{t('withdraw')}</strong></button></div>
     {!moneyEnabled && <div className="wallet-preview-warning"><span>!</span><p><strong>{t('walletMoneyLockedTitle')}</strong> {t('walletMoneyLockedBody')}</p></div>}
+    <ReferralCard token={token} t={t} compact />
     <form className="wallet-promo-inline" onSubmit={(event) => void applyPromoCode(event)}><label htmlFor="wallet-promo-code">{t('walletPromoLabel')}</label><div><input id="wallet-promo-code" autoCapitalize="characters" maxLength={16} value={promoCode} onChange={(event) => setPromoCode(event.target.value.toUpperCase())} placeholder={t('walletPromoPlaceholder')}/><button type="submit" disabled={!promoCode.trim()}>{t('walletApply')}</button></div>{promoMessage && <small role="status">{promoMessage}</small>}</form>
     <div className="wallet-request-history"><div className="wallet-section-heading"><div><span className="eyebrow">{t('walletActivity')}</span><h2>{t('walletYourRequests')}</h2></div><button className="text-button" onClick={() => void refresh()}>{t('walletRefresh')} {'\u21BB'}</button></div>
       {!token ? <p className="wallet-history-empty">{t('walletSignInHistory')}</p> : [...requests.deposits, ...requests.withdrawals].sort((a, b) => b.created_at.localeCompare(a.created_at)).length ? [...requests.deposits.map((item) => ({ ...item, kind: 'deposit' as const })), ...requests.withdrawals.map((item) => ({ ...item, kind: 'withdrawal' as const }))].sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 8).map((item) => <article className="wallet-history-row" key={item.id}><span className={`wallet-history-icon ${item.kind}`}><WalletIcon name={item.kind === 'deposit' ? 'deposit' : 'withdraw'}/></span><div><strong>{item.kind === 'deposit' ? t('walletDepositKind') : t('walletWithdrawalKind')} {'\u00B7'} {providerLabel[item.provider]}</strong><small>{item.id} {'\u00B7'} {new Date(item.created_at).toLocaleDateString()}</small>{item.review_reason && <small className="wallet-review-note">{item.review_reason}</small>}</div><div className="wallet-history-side"><strong>{item.amount} {t('etb')}</strong><span className={`demo-request-status ${item.status === 'approved' ? 'approved' : item.status === 'rejected' ? 'declined' : 'pending'}`}>{statusCopy(item.status)}</span></div></article>) : <p className="wallet-history-empty">{t('walletNoRequests')}</p>}
@@ -268,6 +270,7 @@ export default function WalletApp({ t, token, initialView, onInitialViewConsumed
       {message && <p className="wallet-form-message" role="alert">{message}</p>}
       <button className="primary-button wide wallet-submit-button" type="submit" disabled={busy || !depositValid}>{busy ? t('walletSubmitting') : t('walletSubmit')}<span aria-hidden="true">{'\u2192'}</span></button>
     </form>
+    <ReferralCard token={token} t={t} compact />
   </section>;
 
   return <section className="screen wallet-screen wallet-flow-screen">

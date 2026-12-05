@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import type { TranslationKey } from '../i18n';
 
 type ProviderId = 'telebirr' | 'ebirr';
 type PaymentProvider = { provider: ProviderId; accountLabel: string; accountNumber: string; enabled: boolean; minimumAmount: number; maximumAmount: number; withdrawalMinimumAmount?: number; withdrawalMaximumAmount?: number };
@@ -43,10 +44,11 @@ type PaymentRequest = {
   confirmationSms?: string; confirmationSmsPreview?: string; senderPhone?: string; destinationPhone?: string; accountHolderName?: string;
   has_receipt?: number; has_sms?: number; receiptData?: string; flags?: string[];
   verification_status?: string; decided_by?: string | null; decided_at?: string | null; decision_note?: string | null;
+  telegram_id?: number; reviewerName?: string | null; reviewed_at?: string | null;
   verification?: Verification | null;
 };
 type ActivationStatus = { active: boolean; simulationEnabled?: boolean; configured: boolean; record: { minimum_age: number; approved_at: string } | null };
-type WalletSummary = { pendingDeposits: number; pendingWithdrawals: number; approvedWithdrawals: number; completedWithdrawals: number; totalWithdrawalAmount: number; simulationOnly?: boolean };
+type WalletSummary = { pendingDeposits: number; needsReviewDeposits?: number; pendingWithdrawals: number; approvedWithdrawals: number; completedWithdrawals: number; totalWithdrawalAmount: number; simulationOnly?: boolean };
 type CheckerMode = 'off' | 'shadow' | 'auto';
 type CheckerSettings = {
   mode: CheckerMode;
@@ -66,9 +68,16 @@ type ReceiptTestResult = {
   reasonCodes?: string[];
   error?: string;
 };
-type Props = { token: string | null };
+type Props = {
+  token: string | null;
+  t: (key: TranslationKey) => string;
+  role: 'admin' | 'sub_admin';
+  permissions: Array<'payments.review' | 'content.manage'>;
+};
 type ErrorBody = { error?: string };
-type DepositFilter = 'needs_review' | 'would_approve' | 'approved' | 'rejected' | 'all';
+type DepositView = 'needs_review' | 'all';
+type Decision = { kind: 'deposits' | 'withdrawals'; row: PaymentRequest; status: string };
+type Translate = (key: TranslationKey) => string;
 
 const DEFAULT_CHECKER: CheckerSettings = {
   mode: 'shadow',
@@ -111,6 +120,19 @@ function stateLabel(status: string): string {
   return status.replaceAll('_', ' ');
 }
 
+function statusLabel(status: string, t: Translate): string {
+  const keys: Record<string, TranslationKey> = {
+    pending: 'walletStatusPending',
+    needs_info: 'walletStatusNeedsInfo',
+    approved: 'walletStatusApproved',
+    rejected: 'walletStatusRejected',
+    reviewing: 'walletStatusReviewing',
+    paid: 'walletStatusPaid',
+    needs_review: 'adminNeedsReview',
+  };
+  return keys[status] ? t(keys[status]) : stateLabel(status);
+}
+
 function playNotificationTone() {
   try {
     const audio = new AudioContext(); const oscillator = audio.createOscillator(); const gain = audio.createGain();
@@ -119,29 +141,21 @@ function playNotificationTone() {
   } catch { /* Browser audio can be unavailable until the admin enables it. */ }
 }
 
-function isOpenDeposit(row: PaymentRequest): boolean {
-  return ['pending', 'needs_info'].includes(row.status);
-}
-
-function needsReview(row: PaymentRequest): boolean {
-  return isOpenDeposit(row) && row.verification_status !== 'would_auto_approve';
-}
-
-function verificationBadge(row: PaymentRequest): { label: string; tone: string } {
-  if (row.status === 'rejected') return { label: 'Rejected', tone: 'bad' };
+function verificationBadge(row: PaymentRequest, t: Translate): { label: string; tone: string } {
+  if (row.status === 'rejected') return { label: t('adminBadgeRejected'), tone: 'bad' };
   if (row.status === 'approved') {
     return row.decided_by === 'auto' || row.verification_status === 'auto_approved'
-      ? { label: 'Auto approved', tone: 'good' }
-      : { label: 'Approved', tone: 'good' };
+      ? { label: t('adminBadgeAutoApproved'), tone: 'good' }
+      : { label: t('adminBadgeApproved'), tone: 'good' };
   }
   switch (row.verification_status) {
-    case 'auto_approved': return { label: 'Auto approved', tone: 'good' };
-    case 'would_auto_approve': return { label: 'Would auto-approve', tone: 'shadow' };
-    case 'needs_review': return { label: 'Needs review', tone: 'warn' };
-    case 'pending_check': return { label: 'Checking…', tone: 'pending' };
-    case 'approved_manual': return { label: 'Approved manually', tone: 'good' };
-    case 'rejected_manual': return { label: 'Rejected manually', tone: 'bad' };
-    default: return { label: 'Not checked', tone: 'neutral' };
+    case 'auto_approved': return { label: t('adminBadgeAutoApproved'), tone: 'good' };
+    case 'would_auto_approve': return { label: t('adminBadgeWouldAuto'), tone: 'shadow' };
+    case 'needs_review': return { label: t('adminNeedsReview'), tone: 'warn' };
+    case 'pending_check': return { label: t('adminBadgeChecking'), tone: 'pending' };
+    case 'approved_manual': return { label: t('adminBadgeApprovedManual'), tone: 'good' };
+    case 'rejected_manual': return { label: t('adminBadgeRejectedManual'), tone: 'bad' };
+    default: return { label: t('adminBadgeNotChecked'), tone: 'neutral' };
   }
 }
 
@@ -157,8 +171,11 @@ function parsedAmount(parsed: ParsedReceipt | null | undefined): string {
   return parsed?.amountSantim === null || parsed?.amountSantim === undefined ? 'Not found' : `${(parsed.amountSantim / 100).toLocaleString()} Birr`;
 }
 
-export default function PaymentManagement({ token }: Props) {
+export default function PaymentManagement({ token, t, role, permissions }: Props) {
+  const isAdmin = role === 'admin';
+  const canReview = isAdmin || permissions.includes('payments.review');
   const [section, setSection] = useState<'deposits' | 'withdrawals' | 'settings'>('deposits');
+  const [depositView, setDepositView] = useState<DepositView>('needs_review');
   const [deposits, setDeposits] = useState<PaymentRequest[]>([]);
   const [withdrawals, setWithdrawals] = useState<PaymentRequest[]>([]);
   const [providers, setProviders] = useState<PaymentProvider[]>([]);
@@ -171,46 +188,75 @@ export default function PaymentManagement({ token }: Props) {
   const [soundEnabled, setSoundEnabled] = useState(() => localStorage.getItem('dire-wallet-notification-sound') === 'true');
   const [detail, setDetail] = useState<PaymentRequest | null>(null);
   const [search, setSearch] = useState('');
-  const [depositFilter, setDepositFilter] = useState<DepositFilter>('needs_review');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [decision, setDecision] = useState<Decision | null>(null);
+  const [decisionReason, setDecisionReason] = useState('');
+  const [decisionReference, setDecisionReference] = useState('');
+  const [confirmChecked, setConfirmChecked] = useState(false);
   const seenPending = useRef<Set<string> | null>(null);
 
+  useEffect(() => {
+    const timer = window.setTimeout(() => { setSearchQuery(search.trim()); setPage(1); }, 300);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
   const load = useCallback(async (silent = false) => {
-    if (!token) { setError('Sign in with the Super Admin Telegram account.'); setLoading(false); return; }
+    if (!token || !canReview) { setError(t('adminSignIn')); setLoading(false); return; }
     if (!silent) setLoading(true); setError('');
     try {
       const headers = { Authorization: `Bearer ${token}` };
-      const [depositResponse, withdrawalResponse, settingsResponse, activationResponse, summaryResponse, checkerResponse] = await Promise.all([
-        fetch('/api/admin/wallet/deposits', { headers }),
-        fetch('/api/admin/wallet/withdrawals', { headers }),
-        fetch('/api/admin/wallet/settings', { headers }),
-        fetch('/api/admin/activation', { headers }),
+      const depositParams = new URLSearchParams({ view: depositView, page: String(page), limit: '20' });
+      if (searchQuery) depositParams.set('q', searchQuery);
+      const [depositResponse, summaryResponse] = await Promise.all([
+        fetch(`/api/admin/wallet/deposits?${depositParams}`, { headers }),
         fetch('/api/admin/wallet/summary', { headers }),
-        fetch('/api/admin/wallet/checker', { headers }),
       ]);
-      const [depositData, withdrawalData, settingsData, activationData, summaryData, checkerData] = await Promise.all([
-        readJson<{ requests: PaymentRequest[] }>(depositResponse),
-        readJson<{ requests: PaymentRequest[] }>(withdrawalResponse),
-        readJson<{ providers: PaymentProvider[]; simulationEnabled?: boolean }>(settingsResponse),
-        readJson<ActivationStatus>(activationResponse),
+      const [depositData, summaryData] = await Promise.all([
+        readJson<{ requests: PaymentRequest[]; total?: number; page?: number }>(depositResponse),
         readJson<WalletSummary>(summaryResponse),
-        readJson<{ settings: CheckerSettings }>(checkerResponse),
       ]);
-      if (!depositResponse.ok || !withdrawalResponse.ok || !settingsResponse.ok || !activationResponse.ok || !summaryResponse.ok || !checkerResponse.ok) throw new Error(depositData.error || withdrawalData.error || settingsData.error || activationData.error || summaryData.error || checkerData.error || 'Payment records could not be loaded.');
-      setDeposits(depositData.requests || []); setWithdrawals(withdrawalData.requests || []); setProviders(settingsData.providers || []);
-      if (checkerData.settings) setChecker(checkerData.settings);
-      const nextPending = new Set([...(depositData.requests || []).filter((row) => ['pending', 'needs_info'].includes(row.status)).map((row) => `deposit:${row.id}`), ...(withdrawalData.requests || []).filter((row) => ['pending', 'reviewing'].includes(row.status)).map((row) => `withdrawal:${row.id}`)]);
+      if (!depositResponse.ok || !summaryResponse.ok) throw new Error(depositData.error || summaryData.error || 'Payment records could not be loaded.');
+      setDeposits(depositData.requests || []);
+      setTotal(depositData.total || 0);
+      setSummary(summaryData);
+
+      if (isAdmin) {
+        try {
+          const [withdrawalResponse, settingsResponse, activationResponse, checkerResponse] = await Promise.all([
+            fetch('/api/admin/wallet/withdrawals', { headers }),
+            fetch('/api/admin/wallet/settings', { headers }),
+            fetch('/api/admin/activation', { headers }),
+            fetch('/api/admin/wallet/checker', { headers }),
+          ]);
+          const [withdrawalData, settingsData, activationData, checkerData] = await Promise.all([
+            readJson<{ requests: PaymentRequest[] }>(withdrawalResponse),
+            readJson<{ providers: PaymentProvider[]; simulationEnabled?: boolean }>(settingsResponse),
+            readJson<ActivationStatus>(activationResponse),
+            readJson<{ settings: CheckerSettings }>(checkerResponse),
+          ]);
+          if (!withdrawalResponse.ok || !settingsResponse.ok || !activationResponse.ok || !checkerResponse.ok) throw new Error(withdrawalData.error || settingsData.error || activationData.error || checkerData.error || 'Admin payment settings could not be loaded.');
+          setWithdrawals(withdrawalData.requests || []); setProviders(settingsData.providers || []);
+          if (checkerData.settings) setChecker(checkerData.settings);
+          setActivation({ ...activationData, simulationEnabled: settingsData.simulationEnabled ?? activationData.simulationEnabled });
+        } catch (cause) {
+          setError(cause instanceof Error ? cause.message : 'Admin payment settings could not be loaded.');
+        }
+      }
+
+      const nextPending = new Set([...(depositData.requests || []).filter((row) => ['pending', 'needs_info'].includes(row.status)).map((row) => `deposit:${row.id}`)]);
       if (seenPending.current && [...nextPending].some((id) => !seenPending.current!.has(id))) {
-        setNotice('New wallet request received.'); if (soundEnabled) playNotificationTone();
+        setNotice(t('adminNewRequest')); if (soundEnabled) playNotificationTone();
       }
       seenPending.current = nextPending;
-      setActivation({ ...activationData, simulationEnabled: settingsData.simulationEnabled ?? activationData.simulationEnabled }); setSummary(summaryData);
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Payment records could not be loaded.'); }
     finally { if (!silent) setLoading(false); }
-  }, [token, soundEnabled]);
+  }, [token, canReview, isAdmin, depositView, page, searchQuery, soundEnabled, t]);
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => { const timer = window.setInterval(() => void load(true), 15000); return () => window.clearInterval(timer); }, [load]);
@@ -226,24 +272,42 @@ export default function PaymentManagement({ token }: Props) {
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Request details could not be loaded.'); }
   };
 
-  const review = async (kind: 'deposits' | 'withdrawals', row: PaymentRequest, status: string) => {
-    if (!token) return;
-    const paymentReference = status === 'paid' ? window.prompt('Telebirr/eBirr payout transfer reference')?.trim() || '' : '';
-    if (status === 'paid' && paymentReference.length < 3) return;
-    const reason = status === 'rejected' || status === 'needs_info'
-      ? window.prompt(status === 'rejected' ? 'Reason for rejection' : 'What information is needed?')?.trim() || ''
-      : '';
-    if ((status === 'rejected' || status === 'needs_info') && reason.length < 3) return;
+  const openDecision = (kind: 'deposits' | 'withdrawals', row: PaymentRequest, status: string) => {
+    setDecision({ kind, row, status });
+    setDecisionReason('');
+    setDecisionReference('');
+    setConfirmChecked(false);
+    setError('');
+    setNotice('');
+  };
+
+  const submitDecision = async () => {
+    if (!token || !decision) return;
+    const { kind, row, status } = decision;
+    if ((status === 'rejected' || status === 'needs_info') && decisionReason.trim().length < 3) {
+      setError(t('adminReasonRequired')); return;
+    }
+    if (status === 'paid' && decisionReference.trim().length < 3) {
+      setError(t('adminPayEnterPayoutRef')); return;
+    }
+    if (kind === 'deposits' && status === 'approved' && !confirmChecked) {
+      setError(t('adminConfirmRequired')); return;
+    }
     setBusy(true); setError(''); setNotice('');
     try {
       const response = await fetch(`/api/admin/wallet/${kind}/${encodeURIComponent(row.id)}`, {
         method: 'PATCH', headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ status, reason, paymentReference }),
+        body: JSON.stringify({
+          status,
+          reason: decisionReason.trim(),
+          paymentReference: decisionReference.trim(),
+          ...(kind === 'deposits' && status === 'approved' ? { confirm: true } : {}),
+        }),
       });
       const result = await readJson<{ ok?: boolean }>(response);
       if (!response.ok) throw new Error(result.error || 'The request could not be reviewed.');
-      setNotice(kind === 'deposits' && status === 'approved' ? 'Deposit approved; the Birr wallet was credited.' : kind === 'withdrawals' && status === 'rejected' ? 'Withdrawal rejected; the reserved Birr was returned to the wallet.' : kind === 'withdrawals' && status === 'paid' ? 'Withdrawal marked complete with its transfer reference.' : kind === 'withdrawals' && status === 'approved' ? 'Withdrawal approved. Send the transfer, then mark it complete with its reference.' : `${kind === 'deposits' ? 'Deposit' : 'Withdrawal'} marked ${stateLabel(status)}.`);
-      setDetail(null); await load();
+      setNotice(kind === 'deposits' && status === 'approved' ? t('adminDepositApproved') : kind === 'withdrawals' && status === 'rejected' ? 'Withdrawal rejected; the reserved Birr was returned to the wallet.' : kind === 'withdrawals' && status === 'paid' ? 'Withdrawal marked complete with its transfer reference.' : kind === 'withdrawals' && status === 'approved' ? 'Withdrawal approved. Send the transfer, then mark it complete with its reference.' : `${kind === 'deposits' ? 'Deposit' : 'Withdrawal'} marked ${stateLabel(status)}.`);
+      setDecision(null); setDetail(null); await load();
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'The request could not be reviewed.'); }
     finally { setBusy(false); }
   };
@@ -347,33 +411,10 @@ export default function PaymentManagement({ token }: Props) {
     finally { setBusy(false); }
   };
 
-  const needsReviewCount = useMemo(() => deposits.filter(needsReview).length, [deposits]);
-  const wouldApproveCount = useMemo(() => deposits.filter((row) => isOpenDeposit(row) && row.verification_status === 'would_auto_approve').length, [deposits]);
-  const approvedCount = useMemo(() => deposits.filter((row) => row.status === 'approved').length, [deposits]);
-  const rejectedCount = useMemo(() => deposits.filter((row) => row.status === 'rejected').length, [deposits]);
-
-  const rawRows = section === 'deposits' ? deposits : withdrawals;
-  const query = search.trim().toLowerCase();
-  const rows = useMemo(() => {
-    const filtered = section !== 'deposits' ? rawRows : rawRows.filter((row) => {
-      if (depositFilter === 'all') return true;
-      if (depositFilter === 'needs_review') return needsReview(row);
-      if (depositFilter === 'would_approve') return isOpenDeposit(row) && row.verification_status === 'would_auto_approve';
-      if (depositFilter === 'approved') return row.status === 'approved';
-      return row.status === 'rejected';
-    });
-    if (!query) return filtered;
-    return filtered.filter((row) => [
-      row.id, row.player, String(row.user_id), row.provider, row.status, row.senderPhone, row.destinationPhone,
-      row.provider_reference, row.accountHolderName, row.review_reason, String(row.amount),
-      row.verification_status, row.decided_by, row.decision_note,
-      ...(row.flags || []), ...(row.verification?.reasonCodes || []),
-      row.verification?.receiptUrl, row.verification?.parsed?.reference, row.verification?.parsed?.payerPhone,
-      row.verification?.parsed?.receiverPhone, row.verification?.parsed?.receiverName,
-    ].some((value) => String(value || '').toLowerCase().includes(query)));
-  }, [rawRows, query, section, depositFilter]);
-
-  const counts = { deposits: deposits.filter((item) => ['pending', 'needs_info'].includes(item.status)).length, withdrawals: withdrawals.filter((item) => ['pending', 'reviewing'].includes(item.status)).length };
+  const needsReviewCount = summary.needsReviewDeposits ?? summary.pendingDeposits;
+  const rows = section === 'deposits' ? deposits : withdrawals;
+  const pages = Math.max(1, Math.ceil(total / 20));
+  const counts = { deposits: needsReviewCount, withdrawals: summary.pendingWithdrawals };
   const toggleSound = () => setSoundEnabled((enabled) => { localStorage.setItem('dire-wallet-notification-sound', String(!enabled)); return !enabled; });
 
   const detailVerification = detail?.verification || null;
@@ -405,7 +446,7 @@ export default function PaymentManagement({ token }: Props) {
     },
     {
       label: 'Payment status',
-      submitted: stateLabel(detail.status),
+      submitted: statusLabel(detail.status, t),
       receipt: detailParsed?.statusText || detailParsed?.status || 'Not found',
       mismatch: Boolean(detailParsed) && detailParsed?.status !== 'success',
     },
@@ -418,16 +459,16 @@ export default function PaymentManagement({ token }: Props) {
   ] : [];
 
   return <section className="payment-management">
-    <div className="payment-tab-row" role="tablist" aria-label="Payment administration">
+    {isAdmin && <div className="payment-tab-row" role="tablist" aria-label={t('adminPayTabs')}>
       {(['deposits', 'withdrawals', 'settings'] as const).map((item) => <button key={item} role="tab" aria-selected={section === item} className={section === item ? 'selected' : ''} onClick={() => { setSection(item); setDetail(null); setError(''); setNotice(''); }}>
-        {item === 'deposits' ? 'Deposit requests' : item === 'withdrawals' ? 'Withdrawal requests' : 'Payment settings'}{item === 'deposits' && counts.deposits > 0 && <b>{counts.deposits}</b>}{item === 'withdrawals' && counts.withdrawals > 0 && <b>{counts.withdrawals}</b>}
+        {item === 'deposits' ? t('adminPayDepositTab') : item === 'withdrawals' ? t('adminPayWithdrawalTab') : t('adminPaySettingsTab')}{item === 'deposits' && counts.deposits > 0 && <b>{counts.deposits}</b>}{item === 'withdrawals' && counts.withdrawals > 0 && <b>{counts.withdrawals}</b>}
       </button>)}
-    </div>
-    <div className="payment-safety-note"><strong>{activation.active ? 'Live wallet active' : 'Wallet gate locked'}</strong><span>{activation.active ? 'Verified deposits credit the Birr wallet. Approved withdrawals are sent manually and then marked complete.' : 'Deposits, withdrawals and paid rooms remain unavailable until required legal and provider approvals are recorded and production settings are enabled.'}</span></div>
-    {section !== 'settings' && <div className="payment-summary-grid" aria-label="Wallet request totals"><article><span>Pending Deposits</span><strong>{summary.pendingDeposits}</strong></article><article><span>Pending Withdrawals</span><strong>{summary.pendingWithdrawals}</strong></article><article><span>Approved Withdrawals</span><strong>{summary.approvedWithdrawals}</strong></article><article><span>Completed Withdrawals</span><strong>{summary.completedWithdrawals}</strong></article><article><span>Total Withdrawal Amount</span><strong>{summary.totalWithdrawalAmount.toLocaleString()} Birr</strong></article></div>}
-    {section !== 'settings' && <div className="payment-notification-control"><span>New requests refresh automatically every 15 seconds.</span><button type="button" className="staff-link-button" aria-pressed={soundEnabled} onClick={toggleSound}>Sound {soundEnabled ? 'on' : 'off'}</button></div>}
+    </div>}
+    <div className="payment-safety-note"><strong>{isAdmin ? (activation.active ? t('adminPayLiveActive') : t('adminPayGateLocked')) : t('adminPayStaffReview')}</strong><span>{isAdmin ? (activation.active ? t('adminPayLiveCopy') : t('adminMoneyOffCopy')) : t('adminPayStaffReviewCopy')}</span></div>
+    {section !== 'settings' && <div className="payment-summary-grid" aria-label={t('adminPayTotalsLabel')}>{isAdmin ? <><article><span>{t('adminPayPendingDeposits')}</span><strong>{summary.pendingDeposits}</strong></article><article><span>{t('adminPayPendingWithdrawals')}</span><strong>{summary.pendingWithdrawals}</strong></article><article><span>{t('adminPayApprovedWithdrawals')}</span><strong>{summary.approvedWithdrawals}</strong></article><article><span>{t('adminPayCompletedWithdrawals')}</span><strong>{summary.completedWithdrawals}</strong></article><article><span>{t('adminPayTotalWithdrawal')}</span><strong>{summary.totalWithdrawalAmount.toLocaleString()} Birr</strong></article></> : <><article><span>{t('adminNeedsReview')}</span><strong>{needsReviewCount}</strong></article><article><span>{t('adminPayShowing')}</span><strong>{rows.length}</strong></article></>}</div>}
+    {section !== 'settings' && <div className="payment-notification-control"><span>{t('adminPayAutoRefresh')}</span><button type="button" className="staff-link-button" aria-pressed={soundEnabled} onClick={toggleSound}>{soundEnabled ? t('adminPaySoundOn') : t('adminPaySoundOff')}</button></div>}
     {error && <p className="room-admin-error" role="alert">{error}</p>}{notice && <p className="room-admin-notice" role="status">{notice}</p>}
-    {loading ? <div className="room-admin-state">Loading payment records…</div> : section === 'settings' ? <>
+    {loading ? <div className="room-admin-state">{t('adminPayLoading')}</div> : section === 'settings' ? <>
       <form className="payment-settings-grid" onSubmit={(event) => void saveSettings(event)}>
       {(['telebirr', 'ebirr'] as ProviderId[]).map((id) => {
         const item = providers.find((entry) => entry.provider === id);
@@ -457,7 +498,7 @@ export default function PaymentManagement({ token }: Props) {
         <label>Owner approval date<input name="ownerSignedAt" type="date" max={new Date().toISOString().slice(0, 10)} required/></label>
       </fieldset><button className="primary-button" type="submit" disabled={busy}>{busy ? 'Recording…' : 'Record approval evidence'}</button></form>
     </> : <>
-      {section === 'deposits' && <details className="payment-checker-card">
+      {isAdmin && section === 'deposits' && <details className="payment-checker-card">
         <summary><span><strong>Automatic receipt checker</strong><small>{checker.mode === 'auto' ? 'Auto mode: passing deposits are credited automatically.' : checker.mode === 'shadow' ? 'Shadow mode: checks are recorded, decisions stay manual.' : 'Off: no automatic receipt checks.'}</small></span><span className={`payment-verification-badge ${checker.mode === 'auto' ? 'good' : checker.mode === 'shadow' ? 'shadow' : 'neutral'}`}>{checker.mode}</span></summary>
         <form key={checkerKey} className="payment-checker-form" onSubmit={(event) => void saveChecker(event)}>
           <label>Mode<select name="mode" defaultValue={checker.mode}>
@@ -491,49 +532,50 @@ export default function PaymentManagement({ token }: Props) {
           {testResult.excerpt && <details><summary>Page excerpt</summary><pre>{testResult.excerpt}</pre></details>}
         </div>}
       </details>}
-      <div className="payment-list-heading"><div><span className="staff-label">{section === 'deposits' ? 'DEPOSIT REQUESTS' : 'WITHDRAWAL REQUESTS'}</span><p>{rows.length} requests · newest first</p></div><div className="payment-list-controls"><input className="payment-search" type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search reference, phone, amount, player" aria-label="Search payment requests"/><button className="staff-link-button" onClick={() => void load()}>Refresh</button></div></div>
-      {section === 'deposits' && <div className="payment-filter-row" role="group" aria-label="Deposit verification filter">
-        {([
-          ['needs_review', `Needs review (${needsReviewCount})`],
-          ['would_approve', `Would auto-approve (${wouldApproveCount})`],
-          ['all', `All (${deposits.length})`],
-          ['approved', `Approved (${approvedCount})`],
-          ['rejected', `Rejected (${rejectedCount})`],
-        ] as Array<[DepositFilter, string]>).map(([value, label]) => <button key={value} type="button" className={depositFilter === value ? 'selected' : ''} aria-pressed={depositFilter === value} onClick={() => setDepositFilter(value)}>{label}</button>)}
+      <div className="payment-list-heading"><div><span className="staff-label">{section === 'deposits' ? t('adminPayDepositList') : t('adminPayWithdrawalList')}</span><p>{t('adminPayTotal').replace('{count}', String(total))} · {section === 'deposits' && depositView === 'needs_review' ? t('adminPayOldestFirst') : t('adminPayNewestFirst')}</p></div><div className="payment-list-controls"><input className="payment-search" type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t('adminPaySearchPlaceholder')} aria-label={t('adminPaySearchLabel')}/><button className="staff-link-button" onClick={() => void load()}>{t('staffRefresh')}</button></div></div>
+      {section === 'deposits' && <div className="payment-filter-row" role="group" aria-label={t('adminPayDepositView')}>
+        <button type="button" className={depositView === 'needs_review' ? 'selected' : ''} aria-pressed={depositView === 'needs_review'} onClick={() => { setDepositView('needs_review'); setPage(1); }}>{t('adminNeedsReview')}{needsReviewCount > 0 ? ` (${needsReviewCount})` : ''}</button>
+        <button type="button" className={depositView === 'all' ? 'selected' : ''} aria-pressed={depositView === 'all'} onClick={() => { setDepositView('all'); setPage(1); }}>{t('adminPayAllDeposits')}</button>
       </div>}
-      {rows.length === 0 ? <div className="room-admin-state">No matching {section === 'deposits' ? 'deposit' : 'withdrawal'} requests.</div> : <div className="payment-request-list">{rows.map((row) => {
-        const badge = verificationBadge(row);
+      {rows.length === 0 ? <div className="room-admin-state">{section === 'deposits' && depositView === 'needs_review' ? t('adminPayNoWaiting') : section === 'deposits' ? t('adminPayNoMatchingDeposit') : t('adminPayNoMatchingWithdrawal')}</div> : <div className="payment-request-list">{rows.map((row) => {
+        const badge = verificationBadge(row, t);
         const reasons = row.verification?.reasonCodes || [];
         return <article key={row.id} className="payment-request-card">
-          <div className="payment-request-main"><div><small>{row.id} · {new Date(row.created_at).toLocaleString()}</small><h3>{row.amount.toLocaleString()} Birr</h3><span>{row.player || 'User'} · User ID {row.user_id ?? '—'} · {row.provider === 'telebirr' ? 'Telebirr' : 'eBirr'}</span></div><div className="payment-card-badges"><span className={`room-admin-status ${row.status || 'pending'}`}>{stateLabel(row.status || 'pending')}</span>{section === 'deposits' && <span className={`payment-verification-badge ${badge.tone}`}>{badge.label}</span>}</div></div>
+          <div className="payment-request-main"><div><small>{row.id} · {new Date(row.created_at).toLocaleString()}</small><h3>{row.amount.toLocaleString()} Birr</h3><span>{row.player || t('marketPlayer')} · {t('staffTelegramId')} {row.telegram_id ?? '—'} · User ID {row.user_id ?? '—'} · {row.provider === 'telebirr' ? 'Telebirr' : 'eBirr'}</span></div><div className="payment-card-badges"><span className={`room-admin-status ${row.status || 'pending'}`}>{statusLabel(row.status || 'pending', t)}</span>{section === 'deposits' && <span className={`payment-verification-badge ${badge.tone}`}>{badge.label}</span>}</div></div>
           <div className="payment-request-meta">
-            {section === 'deposits' ? <span>Sender: {row.senderPhone || 'Not provided'}</span> : <span>Recipient: {row.destinationPhone || 'Not provided'}</span>}
-            {section === 'withdrawals' && <span>Current balance: {(row.balance || 0).toLocaleString()} Birr</span>}
-            {row.provider_reference && <span>Reference: {row.provider_reference}</span>}
-            {section === 'deposits' && row.verification?.receiptUrl && <span>Receipt link checked</span>}
+            {section === 'deposits' ? <span>{t('adminPaySender')}: {row.senderPhone || t('adminPayNotProvided')}</span> : <span>{t('adminPayRecipient')}: {row.destinationPhone || t('adminPayNotProvided')}</span>}
+            {section === 'withdrawals' && <span>{t('adminPayBalance')}: {(row.balance || 0).toLocaleString()} Birr</span>}
+            {row.provider_reference && <span>{t('adminPayReference')}: {row.provider_reference}</span>}
+            {section === 'deposits' && (row.has_receipt || row.receiptData) ? <span>{t('adminPayReceiptAttached')}</span> : null}
+            {section === 'deposits' && (row.has_sms || row.confirmationSmsPreview) ? <span>{t('adminPaySmsAttached')}</span> : null}
+            {row.reviewed_at && <span>{t('adminPayReviewedBy').replace('{time}', new Date(row.reviewed_at).toLocaleString()).replace('{name}', row.reviewerName || '—')}</span>}
+            {row.decision_note && <span className="payment-sms-preview">{t('adminPayNote')}: {row.decision_note}</span>}
             {section === 'deposits' && row.confirmationSmsPreview && <span className="payment-sms-preview">SMS: {row.confirmationSmsPreview}</span>}
           </div>
           {reasons.length > 0 && <div className="payment-reason-list">{reasons.slice(0, 3).map((code) => <span key={code}>{reasonText(code)}</span>)}</div>}
           {row.flags && row.flags.length > 0 && <div className="payment-flags">{row.flags.map((flag) => <span key={flag} className={`payment-flag payment-flag-${flag}`}>{flag.replaceAll('_', ' ')}</span>)}</div>}
-          <button className="room-admin-view" onClick={() => void openDetail(row, section)}>{section === 'deposits' ? 'Review deposit' : 'View request'}</button>
+          <button className="room-admin-view" onClick={() => void openDetail(row, section)}>{section === 'deposits' ? t('adminPayReviewDeposit') : t('adminPayViewRequest')}</button>
         </article>;
       })}</div>}
+      {section === 'deposits' && pages > 1 && <div className="payment-pagination"><button type="button" className="secondary-button" disabled={page <= 1 || loading} onClick={() => setPage((value) => Math.max(1, value - 1))}>{t('adminPayPrevious')}</button><span>{t('adminPayPage').replace('{page}', String(page)).replace('{pages}', String(pages))}</span><button type="button" className="secondary-button" disabled={page >= pages || loading} onClick={() => setPage((value) => Math.min(pages, value + 1))}>{t('adminPayNext')}</button></div>}
     </>}
     {detail && <div className="room-detail-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setDetail(null); }}><aside className="room-detail-panel payment-detail-panel" role="dialog" aria-modal="true" aria-label="Payment request details">
-      <header><div><span className="staff-label">REQUEST DETAILS</span><h3>{detail.id}</h3></div><button className="staff-link-button" onClick={() => setDetail(null)}>Close</button></header>
-      {section === 'deposits' && <div className="payment-detail-badges"><span className={`room-admin-status ${detail.status || 'pending'}`}>{stateLabel(detail.status || 'pending')}</span><span className={`payment-verification-badge ${verificationBadge(detail).tone}`}>{verificationBadge(detail).label}</span>{detail.decided_by && <span className="payment-detail-decision">Decided by {detail.decided_by === 'auto' ? 'automatic checker' : `admin ${detail.decided_by}`}</span>}</div>}
+      <header><div><span className="staff-label">{t('adminPayRequestDetails')}</span><h3>{detail.id}</h3></div><button className="staff-link-button" onClick={() => setDetail(null)}>{t('close')}</button></header>
+      {section === 'deposits' && <div className="payment-detail-badges"><span className={`room-admin-status ${detail.status || 'pending'}`}>{statusLabel(detail.status || 'pending', t)}</span><span className={`payment-verification-badge ${verificationBadge(detail, t).tone}`}>{verificationBadge(detail, t).label}</span>{detail.decided_by && <span className="payment-detail-decision">{t('adminPayDecidedBy').replace('{name}', detail.decided_by === 'auto' ? t('adminPayAutoChecker') : detail.reviewerName || t('adminPayStaffName').replace('{id}', detail.decided_by))}</span>}</div>}
       <dl className="payment-detail-grid">
         <div><dt>Player</dt><dd>{detail.player || 'User'}</dd></div>
+        <div><dt>{t('staffTelegramId')}</dt><dd>{detail.telegram_id ?? '—'}</dd></div>
         <div><dt>User ID</dt><dd>{detail.user_id ?? '—'}</dd></div>
         <div><dt>Method</dt><dd>{detail.provider === 'telebirr' ? 'Telebirr' : 'eBirr'}</dd></div>
         <div><dt>Amount</dt><dd>{detail.amount} Birr</dd></div>
         {detail.balance !== undefined && <div><dt>Current wallet balance</dt><dd>{detail.balance} Birr</dd></div>}
-        <div><dt>Status</dt><dd>{stateLabel(detail.status || 'pending')}</dd></div>
+        <div><dt>Status</dt><dd>{statusLabel(detail.status || 'pending', t)}</dd></div>
         <div><dt>{section === 'deposits' ? 'Sender phone' : 'Recipient phone'}</dt><dd>{(section === 'deposits' ? detail.senderPhone : detail.destinationPhone) || 'Not provided'}</dd></div>
         {detail.accountHolderName && <div><dt>Account holder</dt><dd>{detail.accountHolderName}</dd></div>}
         <div><dt>Transaction reference</dt><dd>{detail.provider_reference || 'Not found'}</dd></div>
         <div><dt>Submitted</dt><dd>{detail.created_at ? new Date(detail.created_at).toLocaleString() : '—'}</dd></div>
-        {detail.decision_note && <div><dt>Decision note</dt><dd>{detail.decision_note}</dd></div>}
+        {detail.reviewed_at && <div><dt>{t('adminPayReviewedAt')}</dt><dd>{new Date(detail.reviewed_at).toLocaleString()}{detail.reviewerName ? ` · ${detail.reviewerName}` : ''}</dd></div>}
+        {detail.decision_note && <div><dt>{t('adminPayDecisionNote')}</dt><dd>{detail.decision_note}</dd></div>}
       </dl>
       {section === 'deposits' && <>
         <h4>Submitted vs receipt</h4>
@@ -556,9 +598,35 @@ export default function PaymentManagement({ token }: Props) {
       {detail.receiptData && <figure className="payment-receipt"><img src={detail.receiptData} alt="Uploaded payment receipt"/><figcaption>Payment receipt</figcaption></figure>}
       {detail.confirmationSms && <div className="payment-safety-note payment-sms-full"><strong>Raw payment SMS</strong><pre>{detail.confirmationSms}</pre></div>}
       {detail.review_reason && <p className="payment-safety-note"><strong>Review note</strong><span>{detail.review_reason}</span></p>}
-      {section === 'withdrawals' && detail.status === 'approved' ? <div className="payment-review-actions"><button className="primary-button" disabled={busy} onClick={() => void review('withdrawals', detail, 'paid')}>Mark payout complete</button></div> : detail.status === 'pending' || detail.status === 'needs_info' || detail.status === 'reviewing' ? <div className="payment-review-actions">
-        {section === 'deposits' ? <><button className="secondary-button" disabled={busy} onClick={() => void recheck(detail)}>Re-check receipt</button><button className="secondary-button" disabled={busy} onClick={() => void review('deposits', detail, 'needs_info')}>Request more info</button><button className="secondary-button" disabled={busy} onClick={() => void review('deposits', detail, 'rejected')}>Reject</button><button className="primary-button" disabled={busy || (!detail.confirmationSms && !detail.receiptData && !detail.has_sms && !detail.has_receipt)} onClick={() => void review('deposits', detail, 'approved')}>Verify &amp; approve</button></> : <><button className="secondary-button" disabled={busy} onClick={() => void review('withdrawals', detail, 'reviewing')}>Mark reviewing</button><button className="secondary-button" disabled={busy} onClick={() => void review('withdrawals', detail, 'rejected')}>Reject and return funds</button><button className="primary-button" disabled={busy} onClick={() => void review('withdrawals', detail, 'approved')}>Approve payout</button></>}
-      </div> : <p className="payment-safety-note"><strong>{detail.status === 'paid' ? 'Completed' : 'Already reviewed'}</strong><span>{detail.status === 'paid' ? 'The administrator recorded the manual payout transfer reference.' : detail.status === 'approved' && section === 'withdrawals' ? 'The payout is approved and awaiting the manual transfer.' : detail.status === 'approved' ? 'The payment was verified and the wallet credited.' : 'Review actions are locked after this final decision.'}</span></p>}
+      {canReview && (section === 'withdrawals' && detail.status === 'approved' ? <div className="payment-review-actions"><button className="primary-button" disabled={busy} onClick={() => openDecision('withdrawals', detail, 'paid')}>{t('adminPayMarkComplete')}</button></div> : detail.status === 'pending' || detail.status === 'needs_info' || detail.status === 'reviewing' ? <div className="payment-review-actions">
+        {section === 'deposits' ? <><button className="secondary-button" disabled={busy} onClick={() => void recheck(detail)}>{t('adminPayRecheck')}</button><button className="secondary-button" disabled={busy} onClick={() => openDecision('deposits', detail, 'needs_info')}>{t('adminPayRequestInfo')}</button><button className="secondary-button" disabled={busy} onClick={() => openDecision('deposits', detail, 'rejected')}>{t('adminPayDisapprove')}</button><button className="primary-button" disabled={busy || (!detail.confirmationSms && !detail.receiptData && !detail.has_sms && !detail.has_receipt)} onClick={() => openDecision('deposits', detail, 'approved')}>{t('adminPayApproveDeposit')}</button></> : <><button className="secondary-button" disabled={busy} onClick={() => openDecision('withdrawals', detail, 'reviewing')}>{t('adminPayMarkReviewing')}</button><button className="secondary-button" disabled={busy} onClick={() => openDecision('withdrawals', detail, 'rejected')}>{t('adminPayRejectReturn')}</button><button className="primary-button" disabled={busy} onClick={() => openDecision('withdrawals', detail, 'approved')}>{t('adminPayApprovePayout')}</button></>}
+      </div> : <p className="payment-safety-note"><strong>{detail.status === 'paid' ? t('adminPayCompleted') : t('adminPayAlreadyReviewed')}</strong><span>{detail.status === 'paid' ? t('adminPayPayoutRecorded') : detail.status === 'approved' && section === 'withdrawals' ? t('adminPayAwaitingTransfer') : detail.status === 'approved' ? t('adminPayCreditedLocked') : t('adminPayLockedAfterDecision')}</span></p>)}
     </aside></div>}
+    {decision && <div className="room-detail-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) setDecision(null); }}>
+      <aside className="room-detail-panel payment-decision-panel" role="dialog" aria-modal="true" aria-label={t('adminPayConfirmDecision')}>
+        <header><div><span className="staff-label">{t('adminPayConfirmDecision')}</span><h3>{decision.status === 'approved' ? t('adminPayApprove') : decision.status === 'rejected' ? t('adminPayDisapprove') : decision.status === 'needs_info' ? t('adminPayRequestInfo') : decision.status === 'paid' ? t('adminPayMarkComplete') : t('adminPayUpdateRequest')}</h3></div><button type="button" className="staff-link-button" disabled={busy} onClick={() => setDecision(null)}>{t('close')}</button></header>
+        <div className="payment-decision-summary"><strong>{decision.row.amount.toLocaleString()} Birr</strong><span>{decision.row.player || t('marketPlayer')} · {t('staffTelegramId')} {decision.row.telegram_id ?? '—'} · {decision.row.provider === 'telebirr' ? 'Telebirr' : 'eBirr'}</span><small>{decision.row.id}</small></div>
+        {decision.kind === 'deposits' && decision.status === 'approved' && <div className="payment-decision-confirm">
+          <p><strong>{t('adminPayApproveWarningTitle')}</strong> {t('adminPayApproveWarning')}</p>
+          <label className="staff-check"><input type="checkbox" checked={confirmChecked} onChange={(event) => setConfirmChecked(event.target.checked)}/><span>{t('adminPayApproveCheck')}</span></label>
+        </div>}
+        {(decision.status === 'rejected' || decision.status === 'needs_info') && <div className="payment-decision-reasons">
+          <span>{decision.status === 'rejected' ? t('adminPayReasonDisapprove') : t('adminPayInfoNeeded')}</span>
+          <div className="payment-reason-presets">
+            {(decision.status === 'rejected'
+              ? [t('adminPayReasonAmount'), t('adminPayReasonUsed'), t('adminPayReasonNotReceived'), t('adminPayReasonUnreadable')]
+              : [t('adminPayReasonClearer'), t('adminPayReasonFullSms'), t('adminPayReasonReference'), t('adminPayReasonPhone')]
+            ).map((reason) => <button type="button" key={reason} className={decisionReason === reason ? 'selected' : ''} onClick={() => setDecisionReason(reason)}>{reason}</button>)}
+          </div>
+          <label>{t('adminPayMessagePlayer')}<textarea rows={3} maxLength={500} value={decisionReason} onChange={(event) => setDecisionReason(event.target.value)} placeholder={t('adminPayMessagePlaceholder')}/></label>
+        </div>}
+        {decision.status === 'paid' && <label className="payment-decision-reference">{t('adminPayPayoutReference')}<input value={decisionReference} maxLength={100} onChange={(event) => setDecisionReference(event.target.value)} placeholder={t('adminPayPayoutPlaceholder')}/></label>}
+        {error && <p className="room-admin-error" role="alert">{error}</p>}
+        <div className="payment-review-actions">
+          <button type="button" className={decision.status === 'rejected' ? 'staff-danger-button' : 'primary-button'} disabled={busy || (decision.status === 'approved' && !confirmChecked) || ((decision.status === 'rejected' || decision.status === 'needs_info') && decisionReason.trim().length < 3) || (decision.status === 'paid' && decisionReference.trim().length < 3)} onClick={() => void submitDecision()}>{busy ? t('adminPaySaving') : decision.status === 'approved' ? t('adminPayConfirmApproval') : decision.status === 'rejected' ? t('adminPayConfirmDisapproval') : t('adminPayConfirm')}</button>
+          <button type="button" className="secondary-button" disabled={busy} onClick={() => setDecision(null)}>{t('adminPayCancel')}</button>
+        </div>
+      </aside>
+    </div>}
   </section>;
 }

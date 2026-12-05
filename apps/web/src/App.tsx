@@ -11,6 +11,8 @@ import { PlayerAvatar } from './games/PlayerAvatar';
 import type { MarketplaceRoom } from './games/marketplaceTypes';
 import WalletApp from './wallet/WalletApp';
 import WalletBalancePill from './WalletBalancePill';
+import ReferralCard from './referral/ReferralCard';
+import PublicContent from './content/PublicContent';
 import { clearAuth, installAuthFetch, isSignedOut, onAuthChange, readAccessToken, readRefreshToken, refreshSession, storeAuth } from './authClient';
 
 const AdminApp = lazy(() => import('./admin/AdminApp'));
@@ -234,15 +236,43 @@ function App() {
   useEffect(() => {
     if (page !== 'home') return;
     let live = true;
+    let socket: WebSocket | null = null;
+    let retry: number | null = null;
+    const apply = (counts: unknown) => {
+      if (live && counts && typeof counts === 'object') setPlayerCounts(counts as Record<string, number>);
+    };
     const loadCounts = () => {
       fetch('/api/public-rooms/counts')
         .then(async (res) => res.ok ? await res.json() as { counts?: Record<string, number> } : null)
-        .then((body) => { if (live && body?.counts) setPlayerCounts(body.counts); })
+        .then((body) => apply(body?.counts))
         .catch(() => undefined);
     };
+    const connect = () => {
+      if (!live) return;
+      try {
+        const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+        socket = new WebSocket(`${protocol}//${location.host}/ws/public-rooms/counts`);
+        socket.onmessage = (event) => {
+          try {
+            const message = JSON.parse(String(event.data)) as { type?: string; counts?: Record<string, number> };
+            if (message.type === 'counts') apply(message.counts);
+          } catch { /* Ignore malformed lobby count messages. */ }
+        };
+        socket.onclose = () => { if (live) retry = window.setTimeout(connect, 5000); };
+        socket.onerror = () => { socket?.close(); };
+      } catch {
+        if (live) retry = window.setTimeout(connect, 5000);
+      }
+    };
     loadCounts();
-    const id = window.setInterval(loadCounts, 10_000);
-    return () => { live = false; window.clearInterval(id); };
+    connect();
+    const id = window.setInterval(loadCounts, 8000);
+    return () => {
+      live = false;
+      window.clearInterval(id);
+      if (retry) window.clearTimeout(retry);
+      socket?.close(1000, 'Leaving home');
+    };
   }, [page]);
 
   useEffect(() => {
@@ -542,7 +572,7 @@ function App() {
     }
   };
 
-  if (location.pathname.startsWith('/admin')) return <Suspense fallback={<div className="route-loading">Loading…</div>}><AdminApp sessionToken={sessionToken} /></Suspense>;
+  if (location.pathname.startsWith('/admin')) return <Suspense fallback={<div className="route-loading">Loading…</div>}><AdminApp sessionToken={sessionToken} t={t} /></Suspense>;
   if (location.pathname.startsWith('/agent')) return <Suspense fallback={<div className="route-loading">Loading…</div>}><AgentApp token={sessionToken} /></Suspense>;
 
   const telegramPhoto = window.Telegram?.WebApp?.initDataUnsafe?.user?.photo_url;
@@ -604,16 +634,20 @@ function App() {
         </div>
       </article>
 
+      <PublicContent kind="banner" t={t} />
+
       <div className="home-section-head" id="choose-game">
         <div><span className="home-eyebrow">{t('tagline')}</span><h2>{t('chooseGame')}</h2></div>
         <button type="button" className="home-link" onClick={() => setOverlay('menu')}>{t('seeAll')}</button>
       </div>
       <div className="home-game-grid">
-        {gridGames.map((game) => <button key={game.id} type="button" className="home-game-tile" onClick={() => selectGame(game)} aria-label={`${game.title}, ${t(gameCategoryKeys[game.category])}`}>
+        {gridGames.map((game) => <button key={game.id} type="button" className="home-game-tile" onClick={() => selectGame(game)} aria-label={`${game.title}, ${t(gameCategoryKeys[game.category])}, ${playerCounts[game.id] || 0} ${t('livePlayers')}`}>
           <img className="home-game-poster" src={posterSrc(game.id)} alt="" loading="lazy" decoding="async"/>
-          <span className="home-game-copy"><strong>{game.title}</strong><small>{t(gameCategoryKeys[game.category])}</small></span>
+          <span className="home-game-copy"><strong>{game.title}</strong><small>{t(gameCategoryKeys[game.category])}</small><span className="home-game-live"><i aria-hidden="true"/>{playerCounts[game.id] || 0} {t('livePlayers')}</span></span>
         </button>)}
       </div>
+      <ReferralCard token={sessionToken} t={t} />
+      <PublicContent kind="news" t={t} />
       {soonGames.length > 0 && <div className="home-soon-list">
         {soonGames.map((game) => <div key={game.id} className="home-soon-row" aria-disabled="true">
           <span>{t('gameEthiopian41')}</span><span>{t('comingSoon')}</span>
@@ -651,7 +685,13 @@ function App() {
     {page === 'matches' && <OnlineMatches t={t} token={sessionToken} onRoom={enterOnlineRoom} onJoiningChange={setJoiningRoom} onNotice={showUnavailable} />}
     {page === 'lobby' && <PublicRoomLobby gameId={lobbyGameId} token={sessionToken} t={t} displayName={displayName} avatarUrl={resolvedAvatarSrc || resolvedAvatarFallbackSrc} alertPrefs={roomAlertPrefs} onSaveAlertPrefs={saveRoomAlertPrefs} onRoomsSnapshot={processLudoRoomsForAlerts} onRoom={enterOnlineRoom} onPractice={() => { if (lobbyGameId === 'xo') { openXo(); return; } if (lobbyGameId === 'ludo') setLudoTutorial(true); openPractice(lobbyGameId); }} onExit={() => nav('home')} onJoiningChange={setJoiningRoom} onNotice={showUnavailable} />}
     {page === 'online' && roomConfig && <OnlineRoom room={roomConfig} t={t} token={sessionToken} onExit={exitOnlineRoom} />}
-    {page === 'rank' && <EmptyScreen icon="rank" title={t('rankTitle')} copy={t('rankEmpty')} action={t('home')} onAction={() => nav('home')} />}
+    {page === 'rank' && <section className="screen rank-screen">
+      <span className="eyebrow">{t('tagline')}</span><h1>{t('rankTitle')}</h1>
+      <ReferralCard token={sessionToken} t={t} />
+      <PublicContent kind="notice" t={t} />
+      <PublicContent kind="prize" t={t} />
+      <div className="rank-empty"><Icon name="rank" size={34}/><h2>{t('rankTitle')}</h2><p>{t('rankEmpty')}</p><button type="button" className="secondary-button" onClick={() => nav('home')}>{t('home')}</button></div>
+    </section>}
     {page === 'wallet' && <WalletApp t={t} token={sessionToken} initialView={walletInitialView} onInitialViewConsumed={() => setWalletInitialView(undefined)} onSupport={() => setOverlay('support')} />}
     {page === 'menu' && <MenuScreen t={t} language={language} onLanguage={() => setOverlay('language')} onTerms={() => setOverlay('terms')} onPrivacy={() => setOverlay('privacy')} onSupport={() => setOverlay('support')} onEffect={setEffectPreference} reduceEffects={reduceEffects} displayName={displayName} avatarSrc={resolvedAvatarSrc} avatarFallbackSrc={resolvedAvatarFallbackSrc} account={account} authenticated={Boolean(sessionToken)} onAccount={() => nav('account')} />}
     {page === 'account' && <AccountScreen t={t} displayName={displayName} authenticated={Boolean(sessionToken)} authPending={telegramAuthPending} account={account} username={accountUsername} pin={accountPin} message={accountMessage} setUsername={setAccountUsername} setPin={setAccountPin} onSave={saveWebLogin} onShareContact={requestPhoneContact} onRefresh={() => void refreshAccount()} onLogin={() => nav('login')} onSignOut={signOutWeb} onBack={() => nav('menu')} />}
@@ -692,10 +732,6 @@ function App() {
     {joiningRoom && <DireBetLoading label={t('onlineConnecting')} />}
     {notice && <div role="status" className="toast">{notice}</div>}
   </main>;
-}
-
-function EmptyScreen({ icon, title, copy, action, onAction }: { icon:string; title:string; copy:string; action:string; onAction:()=>void }) {
-  return <section className="screen empty-screen"><button className="empty-back" onClick={onAction}><Icon name="back" size={18}/></button><div className="empty-state"><div className="empty-state-icon"><Icon name={icon} size={25}/></div><h1>{title}</h1><p>{copy}</p><button className="secondary-button" onClick={onAction}>{action}</button></div></section>;
 }
 
 function WebLoginScreen({ t, username, pin, message, setUsername, setPin, onSubmit, onBack }: { t:(key:TranslationKey)=>string; username:string; pin:string; message:string; setUsername:(value:string)=>void; setPin:(value:string)=>void; onSubmit:(event:FormEvent)=>void; onBack:()=>void }) {
