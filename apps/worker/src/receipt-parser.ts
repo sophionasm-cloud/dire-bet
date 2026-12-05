@@ -25,7 +25,7 @@ export type UrlValidation =
   | { ok: true; url: URL; provider: ReceiptProviderId }
   | { ok: false; reason: 'NO_LINK' | 'LINK_NOT_ALLOWED'; detail: string };
 
-type CollectedDocument = { text: string; pairs: Array<{ label: string; value: string }> };
+type CollectedDocument = { text: string; pairs: Array<{ label: string; value: string }>; rows: string[][] };
 
 type FieldKey =
   | 'reference' | 'status' | 'amount' | 'payerName' | 'payerPhone'
@@ -35,17 +35,31 @@ const FIELD_ALIASES: Record<FieldKey, string[]> = {
   reference: [
     'transaction id', 'transaction number', 'transaction no', 'trans id', 'trans number',
     'txn id', 'trx id', 'reference', 'reference number', 'ref no', 'ref number',
-    'የግብይት ቁጥር', 'የትራንዛክሽን ቁጥር', 'ማጣቀሻ', 'የማጣቀሻ ቁጥር',
+    'receipt no', 'receipt number', 'receipt id', 'invoice no', 'invoice number',
+    'የግብይት ቁጥር', 'የትራንዛክሽን ቁጥር', 'የክፍያ ቁጥር', 'የደረሰኝ ቁጥር', 'ማጣቀሻ', 'የማጣቀሻ ቁጥር',
   ],
   status: ['status', 'transaction status', 'payment status', 'ሁኔታ', 'የግብይት ሁኔታ', 'የክፍያ ሁኔታ'],
-  amount: ['amount', 'paid amount', 'total amount', 'transaction amount', 'መጠን', 'የተከፈለ መጠን', 'ጠቅላላ መጠን'],
+  // Deliberately no "total amount paid" alias: receipts list the transferred
+  // amount next to fees, and the fee-inclusive total must not win the match.
+  amount: ['amount', 'paid amount', 'total amount', 'transaction amount', 'settled amount', 'መጠን', 'የተከፈለ መጠን', 'የተከፈለው መጠን', 'ጠቅላላ መጠን'],
   payerName: ['payer name', 'sender name', 'from name', 'customer name', 'የላኪ ስም', 'የከፋይ ስም', 'የደንበኛ ስም'],
-  payerPhone: ['payer phone', 'sender phone', 'from phone', 'from', 'የላኪ ስልክ', 'የላኪ ቁጥር', 'ከ'],
-  receiverName: ['receiver name', 'recipient name', 'to name', 'merchant name', 'የተቀባይ ስም', 'የነጋዴ ስም'],
-  receiverPhone: ['receiver phone', 'recipient phone', 'to phone', 'credited account', 'receiver account', 'የተቀባይ ስልክ', 'የተቀባይ ቁጥር', 'ወደ'],
+  payerPhone: [
+    'payer phone', 'sender phone', 'from phone', 'from', 'payer telebirr no', 'payer telebirr number',
+    'sender ebirr no', 'sender ebirr number', 'sender account', 'sender mobile', 'sender no',
+    'የላኪ ስልክ', 'የላኪ ቁጥር', 'የከፋይ ኢ-ብር ቁጥር', 'ከ',
+  ],
+  receiverName: [
+    'receiver name', 'recipient name', 'to name', 'merchant name', 'credited party name', 'credited name',
+    'የተቀባይ ስም', 'የነጋዴ ስም',
+  ],
+  receiverPhone: [
+    'receiver phone', 'recipient phone', 'to phone', 'credited account', 'receiver account',
+    'receiver account mobile', 'receiver mobile', 'receiver no', 'credited party account no',
+    'credited party account', 'credited account no', 'የተቀባይ ስልክ', 'የተቀባይ ቁጥር', 'ወደ',
+  ],
   date: ['date', 'transaction date', 'payment date', 'ቀን', 'የግብይት ቀን'],
   time: ['time', 'transaction time', 'payment time', 'ሰዓት', 'የግብይት ሰዓት'],
-  serviceFee: ['service fee', 'transaction fee', 'fee', 'charge', 'አገልግሎት ክፍያ', 'ክፍያ'],
+  serviceFee: ['service fee', 'transaction fee', 'fee', 'charge', 'charges', 'አገልግሎት ክፍያ', 'ክፍያዎች', 'ክፍያ'],
 };
 
 const PROVIDER_BY_HOST: Array<{ test: (host: string) => boolean; provider: ReceiptProviderId }> = [
@@ -152,31 +166,47 @@ export function phonesMatch(left: string | null | undefined, right: string | nul
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 
 export function parseReceiptDate(dateValue: string | null, timeValue: string | null): string | null {
-  const raw = [dateValue, timeValue].filter(Boolean).join(' ').replace(/\bat\b/gi, ' ').replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
+  const dateText = (dateValue || '').trim();
+  const timeText = (timeValue || '').trim();
+  const dateAlreadyHasTime = /\b\d{1,2}:\d{2}/.test(dateText);
+  const raw = `${dateText}${!dateAlreadyHasTime && timeText ? ` ${timeText}` : ''}`
+    .replace(/\bat\b/gi, ' ')
+    .replace(/\b(?:EAT|UTC|GMT)\b/gi, ' ')
+    .replace(/,/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!raw) return null;
-  let year: number; let month: number; let day: number; let hour = 0; let minute = 0; let second = 0;
+
   let zone = '+03:00';
-  let match = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?(?:\s*(Z|[+-]\d{2}:?\d{2}))?$/i);
+  let body = raw;
+  const zoneMatch = body.match(/(?:^|\s)(Z|[+-]\d{2}:?\d{2})(?:\s|$)/i);
+  if (zoneMatch) {
+    zone = zoneMatch[1].toUpperCase() === 'Z' ? 'Z' : zoneMatch[1].replace(/^([+-]\d{2})(\d{2})$/, '$1:$2');
+    body = body.replace(zoneMatch[0], ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  let year: number; let month: number; let day: number; let hour = 0; let minute = 0; let second = 0;
+  let match = body.match(/(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
   if (match) {
     year = Number(match[1]); month = Number(match[2]); day = Number(match[3]);
     hour = Number(match[4] || 0); minute = Number(match[5] || 0); second = Number(match[6] || 0);
-    if (match[7]) zone = match[7].toUpperCase() === 'Z' ? 'Z' : match[7].replace(/^([+-]\d{2})(\d{2})$/, '$1:$2');
   } else {
-    match = raw.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+    match = body.match(/(\d{1,2})[\/-](\d{1,2})[\/-](\d{2,4})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
     if (match) {
       const firstNumber = Number(match[1]); const secondNumber = Number(match[2]);
       year = Number(match[3]);
+      if (year < 100) year += 2000;
       if (firstNumber > 12 && secondNumber <= 12) { day = firstNumber; month = secondNumber; }
       else if (secondNumber > 12 && firstNumber <= 12) { month = firstNumber; day = secondNumber; }
       else { day = firstNumber; month = secondNumber; }
       hour = Number(match[4] || 0); minute = Number(match[5] || 0); second = Number(match[6] || 0);
     } else {
-      match = raw.match(/^(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{4})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?/i);
+      match = body.match(/(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{4})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?/i);
       if (match) {
         day = Number(match[1]); month = MONTHS.indexOf(match[2].toLowerCase()) + 1; year = Number(match[3]);
         hour = Number(match[4] || 0); minute = Number(match[5] || 0); second = Number(match[6] || 0);
       } else {
-        match = raw.match(/^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2})\s+(\d{4})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?/i);
+        match = body.match(/(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2})\s+(\d{4})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?/i);
         if (!match) return null;
         month = MONTHS.indexOf(match[1].toLowerCase()) + 1; day = Number(match[2]); year = Number(match[3]);
         hour = Number(match[4] || 0); minute = Number(match[5] || 0); second = Number(match[6] || 0);
@@ -197,10 +227,6 @@ export function normalizeReceiptStatus(value: string | null, fullText: string): 
   if (/(pending|processing|in progress|በሂደት)/i.test(text)) return { status: 'pending', text: source || null };
   if (/(success|successful|completed|complete|approved|paid|transferred|ተሳክቷል|ተጠናቋል|ተከናውኗል|አስተላልፈዋል)/i.test(text)) return { status: 'success', text: source || null };
   return { status: 'unknown', text: source || null };
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function normalizeLabel(value: string): string {
@@ -229,9 +255,11 @@ function collectFallback(html: string): CollectedDocument {
     .replace(/<style\b[\s\S]*?<\/style>/gi, ' ')
     .replace(/<noscript\b[\s\S]*?<\/noscript>/gi, ' ');
   const pairs: Array<{ label: string; value: string }> = [];
+  const rows: string[][] = [];
   for (const row of cleaned.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
     const cells = [...row[1].matchAll(/<(td|th)\b[^>]*>([\s\S]*?)<\/\1>/gi)].map((cell) => stripTags(cell[2]));
     if (cells.length >= 2 && cells[0] && cells[1]) pairs.push({ label: cells[0], value: cells.slice(1).join(' ') });
+    if (cells.some((cell) => cell.trim())) rows.push(cells);
   }
   for (const list of cleaned.matchAll(/<dl\b[^>]*>([\s\S]*?)<\/dl>/gi)) {
     let pending = '';
@@ -252,12 +280,13 @@ function collectFallback(html: string): CollectedDocument {
     .replace(/\n{2,}/g, '\n')
     .replace(/[ \t]{2,}/g, ' ')
     .trim();
-  return { text, pairs };
+  return { text, pairs, rows };
 }
 
 async function collectWithHtmlRewriter(html: string): Promise<CollectedDocument> {
   let text = '';
   const pairs: Array<{ label: string; value: string }> = [];
+  const rows: string[][] = [];
   let row: string[] = [];
   let cell = '';
   let cellOpen = false;
@@ -275,7 +304,7 @@ async function collectWithHtmlRewriter(html: string): Promise<CollectedDocument>
       element(element) {
         cell = '';
         cellOpen = true;
-        element.onEndTag(() => { row.push(cell.trim()); cellOpen = false; });
+        element.onEndTag(() => { row.push(cell.trim()); cellOpen = false; text += '\t'; });
       },
       text(chunk) { if (cellOpen) cell += chunk.text; },
     })
@@ -283,7 +312,9 @@ async function collectWithHtmlRewriter(html: string): Promise<CollectedDocument>
       element(element) {
         row = [];
         element.onEndTag(() => {
-          if (row.length >= 2 && row[0] && row[1]) pairs.push({ label: row[0], value: row.slice(1).join(' ') });
+          const cells = row.map((item) => item.trim());
+          if (cells.some(Boolean)) rows.push(cells);
+          if (cells.length >= 2 && cells[0] && cells[1]) pairs.push({ label: cells[0], value: cells.slice(1).join(' ') });
         });
       },
     })
@@ -291,7 +322,7 @@ async function collectWithHtmlRewriter(html: string): Promise<CollectedDocument>
       element(element) {
         dt = '';
         dtOpen = true;
-        element.onEndTag(() => { dtOpen = false; });
+        element.onEndTag(() => { dtOpen = false; text += '\n'; });
       },
       text(chunk) { if (dtOpen) dt += chunk.text; },
     })
@@ -302,6 +333,7 @@ async function collectWithHtmlRewriter(html: string): Promise<CollectedDocument>
         element.onEndTag(() => {
           if (dt && ddValue.trim()) pairs.push({ label: dt.trim(), value: ddValue.trim() });
           ddOpen = false;
+          text += '\n';
         });
       },
       text(chunk) { if (ddOpen) ddValue += chunk.text; },
@@ -310,34 +342,122 @@ async function collectWithHtmlRewriter(html: string): Promise<CollectedDocument>
   return {
     text: text.replace(/[ \t]+\n/g, '\n').replace(/\n{2,}/g, '\n').replace(/[ \t]{2,}/g, ' ').trim(),
     pairs,
+    rows,
   };
 }
 
+function labelParts(label: string): string[] {
+  const whole = normalizeLabel(label);
+  const parts = label.split(/[\/.]/).map((part) => normalizeLabel(part)).filter(Boolean);
+  return whole && !parts.includes(whole) ? [whole, ...parts] : parts;
+}
+
+function labelMatchesAlias(label: string, alias: string): boolean {
+  const normalizedAlias = normalizeLabel(alias);
+  if (!normalizedAlias) return false;
+  return labelParts(label).some((part) => part === normalizedAlias || part.endsWith(` ${normalizedAlias}`));
+}
+
 function looksLikeLabel(line: string): boolean {
-  const normalized = normalizeLabel(line);
-  return Object.values(FIELD_ALIASES).some((aliases) => aliases.some((alias) => normalizeLabel(alias) === normalized));
+  return Object.values(FIELD_ALIASES).some((aliases) => aliases.some((alias) => labelMatchesAlias(line, alias)));
+}
+
+function readFollowingValue(lines: string[], index: number): string | null {
+  const parts: string[] = [];
+  for (let next = index + 1; next < lines.length && next <= index + 3; next += 1) {
+    const candidate = lines[next];
+    if (looksLikeLabel(candidate)) break;
+    parts.push(candidate);
+    const joined = parts.join(' ').trim();
+    if (joined && !/^(?:etb|birr|ብር)$/i.test(candidate.trim())) return joined;
+  }
+  return parts.join(' ').trim() || null;
+}
+
+function aliasScore(label: string, aliases: string[]): number {
+  let best = 0;
+  for (const alias of aliases) {
+    const normalizedAlias = normalizeLabel(alias);
+    if (!normalizedAlias) continue;
+    for (const part of labelParts(label)) {
+      if (part === normalizedAlias) best = Math.max(best, 10_000 + normalizedAlias.length);
+      else if (part.endsWith(` ${normalizedAlias}`)) best = Math.max(best, 500 + normalizedAlias.length);
+    }
+  }
+  return best;
 }
 
 function findField(document: CollectedDocument, key: FieldKey): string | null {
   const aliases = FIELD_ALIASES[key];
-  for (const pair of document.pairs) {
-    const label = normalizeLabel(pair.label);
-    if (aliases.some((alias) => normalizeLabel(alias) === label) && pair.value.trim()) return pair.value.trim();
-  }
   const lines = document.text.split('\n').map((line) => line.trim()).filter(Boolean);
-  for (const line of lines) {
+  const candidates: Array<{ value: string; score: number; order: number }> = [];
+  let order = 0;
+  const add = (value: string | null | undefined, score: number) => {
+    const clean = (value || '').trim();
+    if (clean) candidates.push({ value: clean, score, order: order++ });
+  };
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+
+    // Some receipts use <span>Label</span><span>Value</span>; tag stripping
+    // leaves "Label Value" (or "LabelValue") on one line. Accept an alias that
+    // starts the line and is followed by a value after optional punctuation.
     for (const alias of aliases) {
-      const pattern = new RegExp(`^\\s*${escapeRegExp(alias)}(?![A-Za-z])\\s*(?:[:፡]|\\t|\\s+|\\s*-\\s*)\\s*(.+)$`, 'i');
-      const match = line.match(pattern);
-      if (match?.[1]?.trim()) return match[1].trim();
+      if (alias.length < 3 || !line.toLowerCase().startsWith(alias.toLowerCase())) continue;
+      const rest = line.slice(alias.length).replace(/^[\s:፡\t.,-]+/, '').trim();
+      if (!rest) continue;
+      const score = aliasScore(alias, aliases);
+      if (score) add(rest, score - 1);
+    }
+
+    const segments = line.split('\t').map((item) => item.trim()).filter(Boolean);
+    for (let position = 0; position < segments.length; position += 1) {
+      const segment = segments[position];
+      const label = (segment.split(/[:፡\t]/)[0] || segment).trim();
+      const score = aliasScore(label, aliases);
+      if (!score) continue;
+      const rest = segment.slice(label.length).replace(/^[\s:፡\t]+/, '').trim();
+      if (rest) add(rest, score);
+      else if (position + 1 < segments.length && !looksLikeLabel(segments[position + 1])) {
+        add(segments[position + 1], score);
+      }
+    }
+    if (segments.length === 1) {
+      const label = (line.split(/[:፡\t]/)[0] || line).trim();
+      const score = aliasScore(label, aliases);
+      if (score) add(readFollowingValue(lines, index), score);
     }
   }
-  for (let index = 0; index < lines.length - 1; index += 1) {
-    if (aliases.some((alias) => normalizeLabel(alias) === normalizeLabel(lines[index])) && !looksLikeLabel(lines[index + 1])) {
-      return lines[index + 1];
+
+  // Two-row tables: a header row of labels followed by a row of values.
+  for (let rowIndex = 0; rowIndex < document.rows.length - 1; rowIndex += 1) {
+    const header = document.rows[rowIndex];
+    const values = document.rows[rowIndex + 1];
+    if (header.length < 2 || values.length !== header.length) continue;
+    // Only treat a row as a header when every filled cell is a known label.
+    // Otherwise a normal label/value row would feed its next label into the
+    // previous row's value slot (e.g. "Payer telebirr no." -> "Payer account type").
+    const filledHeader = header.map((cell) => cell.trim()).filter(Boolean);
+    if (filledHeader.length < 2 || !filledHeader.every(looksLikeLabel)) continue;
+    for (let column = 0; column < header.length; column += 1) {
+      const score = aliasScore(header[column], aliases);
+      const value = values[column];
+      // Column mapping beats flat-text guessing: the next line after a header
+      // row is the first column's value, not the value under this label.
+      if (score && value && !looksLikeLabel(value)) add(value, score + 100);
     }
   }
-  return null;
+
+  // Structured <tr>/<dt><dd> pairs are the last resort; skip values that are
+  // themselves labels because nested tables can merge several header cells.
+  for (const pair of document.pairs) {
+    const score = aliasScore(pair.label, aliases);
+    if (score && !looksLikeLabel(pair.value)) add(pair.value, score - 1_000);
+  }
+
+  candidates.sort((left, right) => right.score - left.score || left.order - right.order);
+  return candidates[0]?.value || null;
 }
 
 function firstMatch(text: string, patterns: RegExp[]): string | null {
@@ -351,7 +471,12 @@ function firstMatch(text: string, patterns: RegExp[]): string | null {
 function parseTolerant(html: string, provider: ReceiptProviderId, document: CollectedDocument): ParsedReceipt {
   const text = document.text;
   const referenceRaw = findField(document, 'reference')
-    || firstMatch(text, [/\b(FT[A-Z0-9]{6,24})\b/i, /\b(EB[A-Z0-9]{6,24})\b/i, /\b([A-Z]{2,4}\d{8,24})\b/]);
+    || firstMatch(text, [
+      /\b(FT[A-Z0-9]{6,24})\b/i,
+      /\b(EB[A-Z0-9]{6,24})\b/i,
+      /\b(?:receipt|invoice)\s*no\.?\s*[:፡]?\s*([A-Z0-9]{6,30})\b/i,
+      /\b([A-Z]{2,4}\d{8,24})\b/,
+    ]);
   const statusRaw = findField(document, 'status');
   const status = normalizeReceiptStatus(statusRaw, text);
   const amountRaw = findField(document, 'amount')
@@ -363,6 +488,9 @@ function parseTolerant(html: string, provider: ReceiptProviderId, document: Coll
   const reference = referenceRaw ? referenceRaw.replace(/\s+/g, '').toUpperCase() : null;
   const amountSantim = normalizeAmountSantim(amountRaw);
   const dateTime = parseReceiptDate(dateRaw, timeRaw);
+  const dateText = dateRaw
+    ? /\b\d{1,2}:\d{2}/.test(dateRaw) || !timeRaw ? dateRaw : `${dateRaw} ${timeRaw}`
+    : timeRaw;
   return {
     provider,
     reference,
@@ -373,7 +501,7 @@ function parseTolerant(html: string, provider: ReceiptProviderId, document: Coll
     payerPhone: findField(document, 'payerPhone'),
     receiverName: findField(document, 'receiverName'),
     receiverPhone: findField(document, 'receiverPhone'),
-    dateText: [dateRaw, timeRaw].filter(Boolean).join(' ') || null,
+    dateText,
     dateTime,
     serviceFeeSantim: normalizeAmountSantim(findField(document, 'serviceFee')),
     recognized: Boolean(reference || amountSantim !== null || status.status !== 'unknown' || dateTime),

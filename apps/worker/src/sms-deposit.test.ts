@@ -38,6 +38,27 @@ describe('SMS parser (parseTransactionSms)', () => {
   it('rejects arbitrary text', () => {
     expect(parseTransactionSms('Hello how are you doing today')).toBeNull();
   });
+
+  it('extracts a real eBirr SMS without treating the receiver phone as the reference', () => {
+    const text = 'EBIRR-KAAFI-> Id: 802900570999, You sent ETB60, Charges:ETB0.6 with VAT:ETB to Test Receiver(0922222222) at 05/12/26 11:18:51, Your Balance is ETB40.8352.\nhttps://receipt.ebirr.com/kaafimf/Dmv5jkoS99mE0PP41iBJwA';
+    const parsed = parseTransactionSms(text, 'ebirr');
+    expect(parsed?.amount).toBe(60);
+    expect(parsed?.reference).toBe('802900570999');
+    expect(parsed?.receiverAccount).toBe('0922222222');
+    expect(parsed?.status).toBe('successful');
+    expect(parsed?.provider).toBe('ebirr');
+    expect(parsed?.isCrediblePaymentSms).toBe(true);
+  });
+
+  it('extracts a real telebirr SMS with a masked receiver account', () => {
+    const text = 'Dear Test Payer \nYou have transferred ETB 30.00 to Test Receiver (2519****1111) on 04/12/2026 11:58:58. Your transaction number is DLTEST1234. The service fee is  ETB 0.87 and  15% VAT on the service fee is ETB 0.13. Your current E-Money Account  balance is ETB 3.14. To download your payment information please click this link: https://transactioninfo.ethiotelecom.et/receipt/DLTEST1234.\n\nThank you for using telebirr\nEthio telecom';
+    const parsed = parseTransactionSms(text, 'telebirr');
+    expect(parsed?.amount).toBe(30);
+    expect(parsed?.reference).toBe('DLTEST1234');
+    expect(parsed?.status).toBe('successful');
+    expect(parsed?.provider).toBe('telebirr');
+    expect(parsed?.isCrediblePaymentSms).toBe(true);
+  });
 });
 
 describe('Bank Verifier (verifyDepositTransaction)', () => {

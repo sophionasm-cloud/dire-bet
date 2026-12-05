@@ -107,7 +107,7 @@ export const DEFAULT_CHECKER_SETTINGS: CheckerSettings = {
   dailyUserCapSantim: 100_000,
   windowHours: 24,
   receivingAccounts: [],
-  allowedReceiptHosts: ['transactioninfo.ethiotelecom.et'],
+  allowedReceiptHosts: ['transactioninfo.ethiotelecom.et', 'receipt.ebirr.com'],
 };
 
 const MAX_RECEIVING_ACCOUNTS = 20;

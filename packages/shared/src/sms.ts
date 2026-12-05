@@ -29,7 +29,7 @@ export function parseTransactionSms(smsText: unknown, providerHint?: string | nu
   // 2. Reference extraction (supporting English and Ethiopic punctuation)
   let reference: string | null = null;
   const refPatterns = [
-    /(?:transaction\s*id|trans(?:\.|\s*)id|txn\s*id|trx\s*id|ref(?:\.|\s*no|\s*number)?|የግብይት\s*ቁጥር|የትራንዛክሽን\s*ቁጥር|ማጣቀሻ(?:\s*ቁጥር)?|የማጣቀሻ\s*ቁጥር)[፡:\s]+([A-Za-z0-9_/-]{5,36})/i,
+    /(?:transaction\s*id|trans(?:\.|\s*)id|txn\s*id|trx\s*id|receipt\s*(?:no|number)|invoice\s*(?:no|number)|ref(?:\.|\s*no|\s*number)?|\bid\b|የግብይት\s*ቁጥር|የትራንዛክሽን\s*ቁጥር|ማጣቀሻ(?:\s*ቁጥር)?|የማጣቀሻ\s*ቁጥር)[፡:\s]+([A-Za-z0-9_/-]{5,36})/i,
     /\b(FT\d{8,16})\b/i,
     /\b(EB[A-Za-z0-9]{6,16})\b/i,
     /\b([A-Z0-9]{10})\b/
@@ -38,7 +38,8 @@ export function parseTransactionSms(smsText: unknown, providerHint?: string | nu
     const m = text.match(pat);
     if (m && m[1]) {
       const candidate = m[1].trim();
-      if (!/^\d{4}[-/]\d{2}[-/]\d{2}$/.test(candidate) && candidate.length >= 5) {
+      const looksLikePhone = /^(?:\+?251\d{9}|0?[79]\d{8})$/.test(candidate);
+      if (!looksLikePhone && !/^\d{4}[-/]\d{2}[-/]\d{2}$/.test(candidate) && candidate.length >= 5) {
         reference = candidate;
         break;
       }
@@ -98,11 +99,15 @@ export function parseTransactionSms(smsText: unknown, providerHint?: string | nu
   let receiverAccount: string | null = null;
   const receiverMatch = text.match(/(?:to|ወደ)[፡:\s]+(?:account\s*)?([0-9+]{9,16})/i);
   if (receiverMatch && receiverMatch[1]) receiverAccount = receiverMatch[1].trim();
+  if (!receiverAccount) {
+    const parenthesized = text.match(/\((\+?251\d{9}|0?[79]\d{8})\)/);
+    if (parenthesized && parenthesized[1]) receiverAccount = parenthesized[1].trim();
+  }
 
   // 6. Status detection
   let status: 'successful' | 'completed' | 'failed' | 'unknown' = 'unknown';
   const failWords = ['failed', 'unsuccessful', 'cancelled', 'reversed', 'አልተሳካም', 'ውድቅ'];
-  const successWords = ['success', 'successful', 'completed', 'transferred', 'debited', 'credited', 'paid', 'ተሳክቷል', 'ተጠናቋል', 'ተከናውኗል', 'አስተላልፈዋል'];
+  const successWords = ['success', 'successful', 'completed', 'transferred', 'sent', 'debited', 'credited', 'paid', 'ተሳክቷል', 'ተጠናቋል', 'ተከናውኗል', 'አስተላልፈዋል'];
   if (failWords.some((w) => lower.includes(w) || text.includes(w))) {
     status = 'failed';
   } else if (successWords.some((w) => lower.includes(w) || text.includes(w))) {

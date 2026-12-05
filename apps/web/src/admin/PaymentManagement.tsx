@@ -76,7 +76,7 @@ const DEFAULT_CHECKER: CheckerSettings = {
   dailyUserCapSantim: 100_000,
   windowHours: 24,
   receivingAccounts: [],
-  allowedReceiptHosts: ['transactioninfo.ethiotelecom.et'],
+  allowedReceiptHosts: ['transactioninfo.ethiotelecom.et', 'receipt.ebirr.com'],
 };
 
 const REASON_TEXT: Record<string, string> = {

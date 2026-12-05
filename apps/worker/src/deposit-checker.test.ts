@@ -147,12 +147,16 @@ let telebirr: ParsedReceipt;
 let telebirrAmharic: ParsedReceipt;
 let ebirr: ParsedReceipt;
 let failedReceipt: ParsedReceipt;
+let telebirrReal: ParsedReceipt;
+let ebirrReal: ParsedReceipt;
 
 beforeAll(async () => {
   telebirr = await parseReceiptHtml(fixture('telebirr-success.html'), 'telebirr');
   telebirrAmharic = await parseReceiptHtml(fixture('telebirr-amharic.html'), 'telebirr');
   ebirr = await parseReceiptHtml(fixture('ebirr-success.html'), 'ebirr');
   failedReceipt = await parseReceiptHtml(fixture('telebirr-failed.html'), 'telebirr');
+  telebirrReal = await parseReceiptHtml(fixture('telebirr-real.html'), 'telebirr');
+  ebirrReal = await parseReceiptHtml(fixture('ebirr-real-kaafi.html'), 'ebirr');
 });
 
 afterEach(() => {
@@ -191,6 +195,32 @@ describe('receipt parser fixtures', () => {
     expect(failedReceipt.status).toBe('failed');
   });
 
+  it('reads a real telebirr receipt with two-row labels', () => {
+    expect(telebirrReal.recognized).toBe(true);
+    expect(telebirrReal.reference).toBe('DLTEST1234');
+    expect(telebirrReal.status).toBe('success');
+    expect(telebirrReal.amountSantim).toBe(3_000);
+    expect(telebirrReal.payerName).toBe('Test Payer');
+    expect(telebirrReal.receiverName).toBe('Test Receiver');
+    expect(telebirrReal.payerPhone).toBe('2519****1111');
+    expect(telebirrReal.receiverPhone).toBe('2519****1111');
+    expect(telebirrReal.dateTime).toBe('2026-12-04T08:58:58.000Z');
+    expect(telebirrReal.serviceFeeSantim).toBe(87);
+  });
+
+  it('reads a real eBirr receipt with bilingual labels', () => {
+    expect(ebirrReal.recognized).toBe(true);
+    expect(ebirrReal.reference).toBe('802900570999');
+    expect(ebirrReal.status).toBe('success');
+    expect(ebirrReal.amountSantim).toBe(6_000);
+    expect(ebirrReal.payerName).toBe('Test Sender');
+    expect(ebirrReal.receiverName).toBe('Test Receiver');
+    expect(ebirrReal.payerPhone).toBe('251911111111');
+    expect(ebirrReal.receiverPhone).toBe('251922222222');
+    expect(ebirrReal.dateTime).toBe('2026-12-05T08:18:51.000Z');
+    expect(ebirrReal.serviceFeeSantim).toBe(60);
+  });
+
   it('normalises amounts, phones and dates', () => {
     expect(normalizeAmountSantim('ETB 1,250.00')).toBe(125_000);
     expect(normalizeAmountSantim('1.250,50')).toBe(125_050);
@@ -218,6 +248,12 @@ describe('receipt URL rules', () => {
   it('extracts the first usable link from an SMS', () => {
     expect(extractReceiptUrl('Pay here: https://transactioninfo.ethiotelecom.et/r/1. Thanks')).toBe('https://transactioninfo.ethiotelecom.et/r/1');
     expect(extractReceiptUrl('No link in this message')).toBeNull();
+  });
+
+  it('accepts the real eBirr receipt host', () => {
+    const result = validateReceiptUrl('https://receipt.ebirr.com/kaafimf/Dmv5jkoS99mE0PP41iBJwA', DEFAULT_CHECKER_SETTINGS.allowedReceiptHosts);
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.provider).toBe('ebirr');
   });
 });
 
@@ -291,6 +327,20 @@ describe('receipt comparison', () => {
     expect(result.hardFailures).toEqual([]);
     expect(result.softFailures).toContain('SENDER_PHONE_MISMATCH');
     expect(result.softFailures).toContain('SMS_REF_MISMATCH');
+    expect(result.verdict).toBe('would_auto_approve');
+  });
+
+  it('passes all checks for a real eBirr receipt paid to the platform account', () => {
+    const result = evaluate({
+      receipt: ebirrReal,
+      reference: '802900570999',
+      amountSantim: 6_000,
+      senderPhone: '0911111111',
+      smsReference: '802900570999',
+      settings: settings({ receivingAccounts: ['0922222222'] }),
+    });
+    expect(result.hardFailures).toEqual([]);
+    expect(result.softFailures).toEqual([]);
     expect(result.verdict).toBe('would_auto_approve');
   });
 });
