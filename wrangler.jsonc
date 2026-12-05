@@ -10,7 +10,8 @@
     "REAL_MONEY_ENABLED": "false",
     "DEMO_MODE": "false",
     "SIMULATED_WALLET_ENABLED": "true",
-    "TELEGRAM_CHANNEL_URL": ""
+    "TELEGRAM_CHANNEL_URL": "",
+    "PUBLIC_ORIGIN": "https://dire-bet.sophionasm.workers.dev"
   },
   "assets": {
     "directory": "./apps/web/dist",
