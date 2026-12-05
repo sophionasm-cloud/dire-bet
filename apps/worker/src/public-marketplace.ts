@@ -81,6 +81,8 @@ export class Matchmaker {
     const path = url.pathname;
     try {
       if (path === '/connect' && request.method === 'GET') return this.connect(request);
+      if (path === '/connect-counts' && request.method === 'GET') return this.connectCounts(request);
+      if (path === '/presence' && request.method === 'POST') return this.presence(request);
       if (path === '/list' && request.method === 'GET') return reply({ rooms: this.waitingRooms(url.searchParams.get('gameId'), this.moneyActive) });
       if (path === '/counts' && request.method === 'GET') return reply({ counts: this.playerCounts() });
       if (path === '/config' && request.method === 'GET') return reply(this.marketConfig());
@@ -153,6 +155,10 @@ export class Matchmaker {
       room_id TEXT NOT NULL, user_id INTEGER NOT NULL, display_name TEXT NOT NULL, seat INTEGER NOT NULL,
       reserved_units INTEGER NOT NULL DEFAULT 0, joined_at INTEGER NOT NULL,
       PRIMARY KEY(room_id, user_id), UNIQUE(room_id, seat))`);
+    const playerColumns = sql.exec<{ name: string }>('PRAGMA table_info(public_room_players)').toArray();
+    if (!playerColumns.some((column) => column.name === 'disconnected_at')) {
+      sql.exec('ALTER TABLE public_room_players ADD COLUMN disconnected_at INTEGER');
+    }
     sql.exec(`CREATE INDEX IF NOT EXISTS public_room_players_user ON public_room_players(user_id, joined_at DESC)`);
     sql.exec(`CREATE TABLE IF NOT EXISTS public_room_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT, room_id TEXT NOT NULL, actor_user_id INTEGER,
@@ -560,6 +566,8 @@ export class Matchmaker {
   }
 
   private async reconcile(): Promise<Response> {
+    this.state.storage.sql.exec(`UPDATE public_room_players SET disconnected_at = COALESCE(disconnected_at, ?)
+      WHERE room_id IN (SELECT id FROM public_rooms WHERE status IN ('COMPLETED','CANCELLED','EXPIRED'))`, Date.now());
     const rows = this.state.storage.sql.exec<{ id: string; match_id: string }>("SELECT id, match_id FROM public_rooms WHERE status IN ('IN_PROGRESS','SETTLING') AND match_id IS NOT NULL ORDER BY created_at LIMIT 100").toArray();
     let settled = 0;
     for (const row of rows) {
@@ -573,6 +581,7 @@ export class Matchmaker {
       JOIN public_room_players p ON p.room_id = r.id WHERE r.status IN ('CANCELLED','EXPIRED') AND p.reserved_units > 0 LIMIT 100`).toArray();
     let refunded = 0;
     for (const room of refunds) if (await this.refundRoom(room.id)) refunded++;
+    this.broadcast();
     return reply({ checked: rows.length, settled, refundsChecked: refunds.length, refundsReturned: refunded });
   }
 
@@ -642,28 +651,69 @@ export class Matchmaker {
     return new Response(null, { status: 101, webSocket: client });
   }
 
+  private async connectCounts(request: Request): Promise<Response> {
+    if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return reply({ error: 'WebSocket upgrade required.' }, 426);
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    server.serializeAttachment({ countsOnly: true });
+    this.state.acceptWebSocket(server, ['market:counts']);
+    try { server.send(JSON.stringify({ type: 'counts', counts: this.playerCounts(), serverTime: Date.now() })); }
+    catch { server.close(1011, 'Unable to load player counts'); }
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private async presence(request: Request): Promise<Response> {
+    const input = await request.json().catch(() => null) as { userId?: unknown; connected?: unknown } | null;
+    const userId = Number(input?.userId);
+    if (!Number.isSafeInteger(userId) || userId <= 0 || typeof input?.connected !== 'boolean') return reply({ error: 'Presence details are invalid.' }, 400);
+    const now = Date.now();
+    if (input.connected) {
+      this.state.storage.sql.exec(`UPDATE public_room_players SET disconnected_at = NULL
+        WHERE user_id = ? AND room_id IN (SELECT id FROM public_rooms WHERE status IN ('WAITING','FULL','STARTING','IN_PROGRESS','SETTLING'))`, userId);
+    } else {
+      this.state.storage.sql.exec(`UPDATE public_room_players SET disconnected_at = COALESCE(disconnected_at, ?)
+        WHERE user_id = ? AND room_id IN (SELECT id FROM public_rooms WHERE status IN ('WAITING','FULL','STARTING','IN_PROGRESS','SETTLING'))`, now, userId);
+    }
+    this.broadcast();
+    return reply({ ok: true, counts: this.playerCounts() });
+  }
+
   private snapshot(gameId: string, userId: number): unknown {
-    return { type: 'market', rooms: this.waitingRooms(gameId), ownRoom: userId > 0 ? this.myRoom(userId, gameId) : null, serverTime: Date.now() };
+    return { type: 'market', rooms: this.waitingRooms(gameId), ownRoom: userId > 0 ? this.myRoom(userId, gameId) : null, counts: this.countsForBroadcast(), serverTime: Date.now() };
   }
 
   private broadcast(): void {
     for (const socket of this.state.getWebSockets()) {
-      const attachment = socket.deserializeAttachment() as { gameId?: string; userId?: number } | null;
-      if (!attachment?.gameId) continue;
-      try { socket.send(JSON.stringify(this.snapshot(attachment.gameId, attachment.userId || 0))); }
-      catch { socket.close(1011, 'Unable to send room update'); }
+      const attachment = socket.deserializeAttachment() as { gameId?: string; userId?: number; countsOnly?: boolean } | null;
+      try {
+        if (attachment?.countsOnly) socket.send(JSON.stringify({ type: 'counts', counts: this.countsForBroadcast(), serverTime: Date.now() }));
+        else if (attachment?.gameId) socket.send(JSON.stringify(this.snapshot(attachment.gameId, attachment.userId || 0)));
+      } catch { socket.close(1011, 'Unable to send room update'); }
     }
+  }
+
+  private countsCache: { at: number; counts: Record<string, number> } | null = null;
+
+  private countsForBroadcast(): Record<string, number> {
+    const now = Date.now();
+    if (this.countsCache && now - this.countsCache.at < 900) return this.countsCache.counts;
+    const counts = this.playerCounts();
+    this.countsCache = { at: now, counts };
+    return counts;
   }
 
   private playerCounts(): Record<string, number> {
     const now = Date.now();
+    const graceStart = now - 45_000;
     const rows = this.state.storage.sql.exec<{ game_id: string; players: number }>(
-      `SELECT game_id, COALESCE(SUM(player_count), 0) AS players
-       FROM public_rooms
-       WHERE (status = 'WAITING' AND game_ready = 1 AND expires_at > ?)
-          OR status IN ('FULL', 'STARTING', 'IN_PROGRESS', 'SETTLING')
-       GROUP BY game_id`,
-      now,
+      `SELECT r.game_id, COUNT(DISTINCT p.user_id) AS players
+       FROM public_room_players p JOIN public_rooms r ON r.id = p.room_id
+       WHERE ((r.status = 'WAITING' AND r.game_ready = 1 AND r.expires_at > ?)
+          OR r.status IN ('FULL', 'STARTING', 'IN_PROGRESS', 'SETTLING'))
+         AND (p.disconnected_at IS NULL OR p.disconnected_at >= ?)
+       GROUP BY r.game_id`,
+      now, graceStart,
     ).toArray();
     const counts: Record<string, number> = { ludo: 0, checkers: 0, xo: 0, poker: 0 };
     for (const row of rows) counts[row.game_id] = Number(row.players) || 0;

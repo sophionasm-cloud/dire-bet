@@ -155,7 +155,7 @@ describe('wallet proof and agent signup credit', () => {
   const secret = 'wallet-flow-test-secret';
   const evidence = { counselApproval:'signed opinion', licenseReview:'reviewed', licenseReferences:['license ref'], providerApprovals:{ telebirr:'merchant approval', ebirr:'merchant approval' }, telegramApproval:'written approval', nationalBankReview:'written review', ageVerificationMethod:'verified method', responsiblePlayPolicy:'approved policy', privacyReview:'approved policy', minimumAge:18, ownerSignedAt:'2026-11-15' };
 
-  function walletEnv(captured: { sql: string; values: unknown[] }[], options: { activated?: boolean; simulated?: boolean; admin?: boolean; referredAge?: string | null } = {}) {
+  function walletEnv(captured: { sql: string; values: unknown[] }[], options: { activated?: boolean; simulated?: boolean; admin?: boolean; referredAge?: string | null; staff?: boolean; staffPermissions?: string[]; staffActive?: boolean; reviewChanges?: number } = {}) {
     const db = {
       prepare(sql: string) {
         const statement = {
@@ -163,11 +163,13 @@ describe('wallet proof and agent signup credit', () => {
           values: [] as unknown[],
           bind(...values: unknown[]) { this.values = values; return this; },
           first: async () => {
+            if (sql.includes('SELECT id, telegram_id, first_name') && sql.includes('FROM users WHERE id = ?')) return options.admin ? { id:77, telegram_id:7788, first_name:'Owner', username:null, web_username:null, status:'active' } : { id:71, telegram_id:7100, first_name:'Player', username:null, web_username:null, status:'active' };
+            if (sql.includes('FROM staff_members WHERE telegram_id = ?')) return options.staff ? { role:'sub_admin', permissions:JSON.stringify(options.staffPermissions || []), active:options.staffActive === false ? 0 : 1 } : null;
             if (sql.includes('FROM activation_records')) return options.activated ? { id:'activation-1', evidence_json:JSON.stringify(evidence), minimum_age:18 } : null;
             if (sql.includes("action = 'REAL_MONEY_ACTIVATION_RECORDED'")) return options.activated ? { id:'audit-1' } : null;
             if (sql.includes('SELECT u.status, p.age_eligibility')) return { status:'active', age_eligibility:'verified' };
             if (sql.includes('SELECT telegram_id FROM users')) return options.admin ? { telegram_id:7788 } : null;
-            if (sql.includes('SELECT status, wallet_kind, simulation_only, user_id FROM')) return { status:'pending', wallet_kind:options.simulated ? 'demo' : 'real', simulation_only:options.simulated ? 1 : 0, user_id:71 };
+            if (sql.includes('simulation_only') && (sql.includes('FROM deposit_requests d WHERE d.id = ?') || sql.includes('FROM withdrawal_requests WHERE id = ?'))) return { status:'pending', wallet_kind:options.simulated ? 'demo' : 'real', simulation_only:options.simulated ? 1 : 0, user_id:71, provider:'ebirr', amount_santim:10000, provider_reference:null };
             if (sql.includes('FROM payment_settings')) return { account_number:'0911111111', enabled:1, minimum_santim:5000, maximum_santim:1_000_000 };
             if (sql.includes('FROM agents WHERE referral_code')) return { id:'agent-1', user_id:2 };
             if (sql.includes('SELECT source_code FROM referrals')) return null;
@@ -175,7 +177,11 @@ describe('wallet proof and agent signup credit', () => {
             return null;
           },
           all: async () => ({ results:[] }),
-          run: async () => { captured.push(statement); return { success:true, meta:{ changes:1 } }; },
+          run: async () => {
+            captured.push(statement);
+            const changes = options.reviewChanges !== undefined && sql.includes('UPDATE deposit_requests') ? options.reviewChanges : 1;
+            return { success:true, meta:{ changes } };
+          },
         };
         return statement;
       },
@@ -261,6 +267,45 @@ describe('wallet proof and agent signup credit', () => {
       method:'POST', headers:{ Authorization:authorization, Origin:'https://dire-bet.test', 'Content-Type':'application/json' }, body:'{}',
     }), walletEnv([], {}));
     expect(response.status).toBe(403);
+  });
+
+  it('enforces sub-admin permissions on the server', async () => {
+    const authorization = `Bearer ${await signedSession(secret, 71)}`;
+    const env = walletEnv([], { simulated:true, staff:true, staffPermissions:['payments.review'] });
+    const content = await worker.fetch(new Request('https://dire-bet.test/api/admin/content', { headers:{ Authorization:authorization } }), env);
+    expect(content.status).toBe(403);
+    const staff = await worker.fetch(new Request('https://dire-bet.test/api/admin/staff', { headers:{ Authorization:authorization } }), env);
+    expect(staff.status).toBe(403);
+    const payments = await worker.fetch(new Request('https://dire-bet.test/api/admin/wallet/deposits', { headers:{ Authorization:authorization } }), env);
+    expect(payments.status).toBe(200);
+
+    const inactive = walletEnv([], { simulated:true, staff:true, staffPermissions:['payments.review'], staffActive:false });
+    const denied = await worker.fetch(new Request('https://dire-bet.test/api/admin/wallet/deposits', { headers:{ Authorization:authorization } }), inactive);
+    expect(denied.status).toBe(403);
+  });
+
+  it('requires confirmation and guards deposit decisions once', async () => {
+    const authorization = `Bearer ${await signedSession(secret, 77)}`;
+    const statements: { sql: string; values: unknown[] }[] = [];
+    const env = walletEnv(statements, { simulated:true, admin:true });
+    const url = 'https://dire-bet.test/api/admin/wallet/deposits/DP-REVIEW-1';
+    const headers = { Authorization:authorization, Origin:'https://dire-bet.test', 'Content-Type':'application/json' };
+
+    const unconfirmed = await worker.fetch(new Request(url, { method:'PATCH', headers, body:JSON.stringify({ status:'approved' }) }), env);
+    expect(unconfirmed.status).toBe(400);
+    expect(statements.some((statement) => statement.sql.includes('UPDATE deposit_requests'))).toBe(false);
+
+    const approved = await worker.fetch(new Request(url, { method:'PATCH', headers, body:JSON.stringify({ status:'approved', confirm:true }) }), env);
+    expect(approved.status).toBe(200);
+    const update = statements.find((statement) => statement.sql.includes('UPDATE deposit_requests SET status'));
+    expect(update?.sql).toContain("status IN ('pending','needs_info')");
+    expect(update?.sql).toContain('wallet_kind = ?');
+    expect(update?.sql).toContain('simulation_only = ?');
+    expect(update?.values).toContain('77');
+
+    const second = await worker.fetch(new Request(url, { method:'PATCH', headers, body:JSON.stringify({ status:'approved', confirm:true }) }), walletEnv([], { simulated:true, admin:true, reviewChanges:0 }));
+    expect(second.status).toBe(409);
+    expect((await second.json() as { error: string }).error).toContain('already been reviewed');
   });
   });
 });
@@ -362,7 +407,7 @@ describe('persistent sessions', () => {
     const secret = 'removed-age-route-secret';
     const player = `Bearer ${await signedSession(secret, 1)}`;
     const admin = `Bearer ${await signedSession(secret, 7788)}`;
-    const env = { SESSION_SECRET: secret, SUPER_ADMIN_TELEGRAM_ID: '7788', DB: { prepare: (sql: string) => ({ bind: () => ({ first: async () => sql.includes('SELECT telegram_id FROM users') ? { telegram_id: 7788 } : null }) }) } } as never;
+    const env = { SESSION_SECRET: secret, SUPER_ADMIN_TELEGRAM_ID: '7788', DB: { prepare: (sql: string) => ({ bind: () => ({ first: async () => sql.includes('SELECT id, telegram_id, first_name') && sql.includes('FROM users WHERE id = ?') ? { id: 7788, telegram_id: 7788, first_name: 'Owner', username: null, web_username: null, status: 'active' } : sql.includes('SELECT telegram_id FROM users') ? { telegram_id: 7788 } : null }) }) } } as never;
     const submit = await worker.fetch(new Request('https://dire-bet.test/api/account/age-verification', {
       method: 'POST', headers: { Authorization: player, 'content-type': 'application/json' }, body: JSON.stringify({ confirmsAdult: true, verificationReference: 'ref' }),
     }), env);

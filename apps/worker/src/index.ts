@@ -12,6 +12,8 @@ import { scheduleMoneyRequestNotification } from './money-notifications';
 import { loadCheckerSettings, parseCheckerSettingsInput, runDepositCheck, runPendingDepositChecks, saveCheckerSettings, testReceiptLink } from './deposit-checker';
 import { answerDepositCallback, depositDecisionText, editDepositMessage, notifyManualDepositDecision, notifyNewDeposit, type DepositNotice } from './deposit-notifications';
 import { normalizeReference } from './receipt-parser';
+import { CONTENT_KINDS, contentView, parseContentInput, type ContentKind, type ContentRow } from './content';
+import { STAFF_PERMISSIONS, loadStaffActor, normalizeStaffPermissions, parseStaffPermissions, staffHasPermission, staffIsAdmin, type StaffActor } from './staff';
 export { moneyActivationRecorded } from './activation';
 
 interface Env {
@@ -1027,6 +1029,18 @@ const botText: Record<string, Record<BotLanguage, string>> = {
     so: `Koodhka xayaysiiska <code>{code}</code> waa lagu xidhay akoonkaaga.`,
     om: `Koodii beeksisaa <code>{code}</code> herrega kee waliin hidhameera.`,
   },
+  referralLinked: {
+    en: `You joined with a friend's invite code <code>{code}</code>. Your friend earns a bonus after your first confirmed deposit.`,
+    am: `በጓደኛዎ የግብዣ ኮድ <code>{code}</code> ተቀላቅለዋል። ጓደኛዎ የመጀመሪያ ተቀማጭዎ ከተረጋገጠ በኋላ ቦነስ ያገኛል።`,
+    so: `Waxaad ku biirtay koodhka martiqaadka saaxiibkaaga <code>{code}</code>. Saaxiibkaaga wuxuu helayaa abaalmarin ka dib dhigaalkaaga ugu horreeya ee la xaqiijiyay.`,
+    om: `Koodii affeerraa hiriyyaa keetiin <code>{code}</code> waliin seenaa. Hiriyyaan kee dhigaal kee jalqabaa mirkanaa'e booda badhaas argata.`,
+  },
+  staffDashboard: {
+    en: 'Staff access verified. Open the dashboard below.',
+    am: 'የሰራተኛ መዳረሻ ተረጋግጧል። ከታች ዳሽቦርዱን ይክፈቱ።',
+    so: 'Helitaanka shaqaalaha waa la xaqiijiyay. Fur dashboard-ka hoose.',
+    om: `Hayyama hojjetaa mirkanaa'eera. Daashboordii gadii bani.`,
+  },
   fallback: {
     en: 'Choose an option below or use /help to see what the bot can do.',
     am: 'ከታች አንድ አማራጭ ይምረጡ ወይም ቦቱ ምን ማድረግ እንደሚችል ለማየት /help ይጠቀሙ።',
@@ -1254,21 +1268,32 @@ async function handleTelegramWebhook(request: Request, env: Env, ctx?: Execution
   const agentCodeMatch = command === '/start' ? (parts[1] || '').match(/^agent_([A-Z0-9]{4,16})$/i) : null;
   const agentCode = agentCodeMatch?.[1]?.toUpperCase() || null;
   const agent = agentCode ? await env.DB.prepare(`SELECT id, user_id FROM agents WHERE referral_code = ? COLLATE NOCASE AND status = 'active'`).bind(agentCode).first<{ id: string; user_id: number | null }>() : null;
-  if (agent && agentCode && message.from && Number.isSafeInteger(message.from.id) && message.from.id! > 0) {
-    const telegramId = message.from.id as number;
-    const firstName = (message.from.first_name || 'Player').slice(0, 128);
-    const username = message.from.username?.slice(0, 64) || null;
-    const language = ['am', 'so', 'om'].includes(message.from.language_code || '') ? message.from.language_code as string : 'am';
-    const user = await env.DB.prepare(`INSERT INTO users (telegram_id, username, first_name, language, created_at, updated_at)
-      VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-      ON CONFLICT(telegram_id) DO UPDATE SET username = COALESCE(excluded.username, users.username), first_name = excluded.first_name, updated_at = CURRENT_TIMESTAMP
-      RETURNING id`).bind(telegramId, username, firstName, language).first<{ id: number }>();
-    if (user && user.id !== agent.user_id) {
-      await env.DB.batch([
-        env.DB.prepare(`INSERT OR IGNORE INTO referrals (id, referred_user_id, agent_id, source_code) VALUES (?, ?, ?, ?)`)
-          .bind(crypto.randomUUID(), user.id, agent.id, agentCode),
-        ...agentSignupBonusStatements(env, user.id),
-      ]);
+  const referralCodeMatch = command === '/start' ? (parts[1] || '').match(/^ref_([A-Z0-9]{6,16})$/i) : null;
+  const referralCode = referralCodeMatch?.[1]?.toUpperCase() || null;
+  const referralReferrer = referralCode ? await env.DB.prepare(`SELECT id FROM users WHERE referral_code = ? COLLATE NOCASE AND status = 'active'`).bind(referralCode).first<{ id: number }>() : null;
+  if ((agent && agentCode) || (referralReferrer && referralCode)) {
+    const telegramId = message.from && Number.isSafeInteger(message.from.id) && message.from.id! > 0 ? message.from.id as number : null;
+    if (telegramId) {
+      const firstName = (message.from!.first_name || 'Player').slice(0, 128);
+      const username = message.from!.username?.slice(0, 64) || null;
+      const language = ['am', 'so', 'om'].includes(message.from!.language_code || '') ? message.from!.language_code as string : 'am';
+      const existingUser = await env.DB.prepare('SELECT id FROM users WHERE telegram_id = ?').bind(telegramId).first<{ id: number }>();
+      const user = await env.DB.prepare(`INSERT INTO users (telegram_id, username, first_name, language, created_at, updated_at)
+        VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        ON CONFLICT(telegram_id) DO UPDATE SET username = COALESCE(excluded.username, users.username), first_name = excluded.first_name, updated_at = CURRENT_TIMESTAMP
+        RETURNING id`).bind(telegramId, username, firstName, language).first<{ id: number }>();
+      if (user && !existingUser) {
+        if (agent && agentCode && user.id !== agent.user_id) {
+          await env.DB.batch([
+            env.DB.prepare(`INSERT OR IGNORE INTO referrals (id, referred_user_id, agent_id, source_code) VALUES (?, ?, ?, ?)`)
+              .bind(crypto.randomUUID(), user.id, agent.id, agentCode),
+            ...agentSignupBonusStatements(env, user.id),
+          ]);
+        } else if (referralReferrer && referralCode && user.id !== referralReferrer.id) {
+          await env.DB.prepare(`INSERT OR IGNORE INTO referrals (id, referrer_user_id, referred_user_id, source_code) VALUES (?, ?, ?, ?)`)
+            .bind(crypto.randomUUID(), referralReferrer.id, user.id, `ref_${referralCode}`).run();
+        }
+      }
     }
   }
   const lang = botLanguage(message.from?.language_code);
@@ -1280,6 +1305,7 @@ async function handleTelegramWebhook(request: Request, env: Env, ctx?: Execution
   const base = new URL(request.url).origin;
   const chatId = message.chat!.id;
   const isOwner = Boolean(env.SUPER_ADMIN_TELEGRAM_ID && message.from && String(message.from.id) === env.SUPER_ADMIN_TELEGRAM_ID);
+  const staffAccess = account ? await loadStaffActor(env, account.id) : null;
   const channelUrl = telegramChannelUrl(env.TELEGRAM_CHANNEL_URL);
   const channelLabels = new Set(Object.values(botMenuLabels).map((labels) => labels.channel));
   const send = (text: string, reply_markup?: unknown) => telegramApi<unknown>(env.TELEGRAM_BOT_TOKEN!, 'sendMessage', {
@@ -1292,7 +1318,7 @@ async function handleTelegramWebhook(request: Request, env: Env, ctx?: Execution
     inline_keyboard: [[{ text: label, web_app: { url: `${base}${path}` } }]],
   });
   const menu = (playUrl = base) => botMenuKeyboard(base, lang, hasContact, playUrl);
-  const ownerButton = isOwner ? [{ text: 'Owner dashboard', web_app: { url: `${base}/admin` } }] : [];
+  const dashboardButton = staffAccess ? [{ text: staffAccess.role === 'admin' ? 'Owner dashboard' : 'Staff dashboard', web_app: { url: `${base}/admin` } }] : [];
 
   if (command === '/channel' || channelLabels.has(message.text.trim())) {
     await send(
@@ -1323,10 +1349,11 @@ async function handleTelegramWebhook(request: Request, env: Env, ctx?: Execution
   }
 
   if (command === '/admin') {
-    await send(
-      isOwner ? 'Owner access verified. Open the dashboard below.' : 'The owner dashboard is available only to the configured owner Telegram account.',
-      isOwner ? { inline_keyboard: [ownerButton] } : undefined,
-    );
+    if (!staffAccess) {
+      await send(botText.fallback[lang], menu());
+      return json({ ok: true });
+    }
+    await send(botText.staffDashboard[lang], { inline_keyboard: [dashboardButton] });
     return json({ ok: true });
   }
 
@@ -1334,7 +1361,8 @@ async function handleTelegramWebhook(request: Request, env: Env, ctx?: Execution
     const playUrl = roomPayload ? `${base}/?room=${roomPayload}` : agentCode && agent ? `${base}/?ref=${encodeURIComponent(agentCode)}` : base;
     const notice = roomPayload
       ? `\n\n${botText.roomReady[lang].replace('{code}', roomPayload)}`
-      : agentCode && agent ? `\n\n${botText.promoLinked[lang].replace('{code}', agentCode)}` : '';
+      : agentCode && agent ? `\n\n${botText.promoLinked[lang].replace('{code}', agentCode)}`
+      : referralCode && referralReferrer ? `\n\n${botText.referralLinked[lang].replace('{code}', referralCode)}` : '';
     if (!hasContact) {
       await send(`${welcome[lang]}${notice}\n\n${registrationText[lang]}`, botContactKeyboard(lang));
       return json({ ok: true });
@@ -1342,7 +1370,7 @@ async function handleTelegramWebhook(request: Request, env: Env, ctx?: Execution
     const introMarkup = {
       inline_keyboard: [
         [{ text: roomPayload ? `🎮 Join room · ${roomPayload}` : botButtons[lang].play, web_app: { url: playUrl } }],
-        ...(isOwner ? [ownerButton] : []),
+        ...(dashboardButton.length ? [dashboardButton] : []),
       ],
     };
     await send(`${welcomeBack[lang]}${notice}`, introMarkup);
@@ -1643,6 +1671,437 @@ async function recordAdminAudit(env: Env, adminId: number, action: string, entit
     .bind(crypto.randomUUID(), String(adminId), action, entityType, entityId, before === null ? null : JSON.stringify(before), after === null ? null : JSON.stringify(after)).run();
 }
 
+async function recordStaffAudit(
+  env: Env,
+  actor: Pick<StaffActor, 'userId' | 'telegramId' | 'role'>,
+  action: string,
+  entityType: string,
+  entityId: string,
+  before: unknown,
+  after: unknown,
+): Promise<void> {
+  await env.DB.prepare(`INSERT INTO audit_logs
+    (id, actor_type, actor_id, action, entity_type, entity_id, before_json, after_json, actor_telegram_id, actor_role)
+    VALUES (?, 'admin', ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(
+      crypto.randomUUID(),
+      String(actor.userId),
+      action,
+      entityType,
+      entityId,
+      before === null ? null : JSON.stringify(before),
+      after === null ? null : JSON.stringify(after),
+      actor.telegramId,
+      actor.role,
+    ).run();
+}
+
+async function staffActor(request: Request, env: Env): Promise<StaffActor | Response> {
+  if (!sameOrigin(request)) return json({ error: 'Origin rejected' }, 403);
+  const userId = await readSession(request, env.SESSION_SECRET);
+  if (!userId) return json({ error: 'Sign in through your approved Telegram account.' }, 401);
+  const actor = await loadStaffActor(env, userId);
+  if (!actor) return json({ error: 'This account does not have active staff access.' }, 403);
+  return actor;
+}
+
+function newReferralCode(): string {
+  return `R${randomCode(8)}`;
+}
+
+async function ensureUserReferralCode(env: Env, userId: number): Promise<string | null> {
+  const existing = await env.DB.prepare('SELECT referral_code FROM users WHERE id = ?').bind(userId).first<{ referral_code: string | null }>();
+  if (existing?.referral_code) return existing.referral_code;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const code = newReferralCode();
+    try {
+      const result = await env.DB.prepare('UPDATE users SET referral_code = ? WHERE id = ? AND referral_code IS NULL').bind(code, userId).run();
+      if (result.meta.changes === 1) return code;
+    } catch {
+      // A collision on the unique referral-code index is retried below.
+    }
+    const current = await env.DB.prepare('SELECT referral_code FROM users WHERE id = ?').bind(userId).first<{ referral_code: string | null }>();
+    if (current?.referral_code) return current.referral_code;
+  }
+  return null;
+}
+
+async function referralBonusSantim(env: Env): Promise<number> {
+  const row = await env.DB.prepare("SELECT value FROM application_settings WHERE key = 'referral_bonus_santim'")
+    .first<{ value: string }>().catch(() => null);
+  const value = Number(row?.value);
+  return Number.isSafeInteger(value) && value > 0 ? value : 2000;
+}
+
+const referralBonusText: Record<BotLanguage, (amount: string) => string> = {
+  en: (amount) => `🎁 <b>Referral bonus received</b>\n\n<b>${amount} Birr</b> was added to your wallet because a player you invited made their first deposit. Keep sharing your link!`,
+  am: (amount) => `🎁 <b>የግብዣ ቦነስ ተቀብለዋል</b>\n\nእርስዎ የጋበዙት ተጫዋች የመጀመሪያ ተቀማጭ ስላደረገ <b>${amount} ብር</b> ወደ ዋሌትዎ ተጨምሯል። ሊንክዎን ማጋራትዎን ይቀጥሉ!`,
+  so: (amount) => `🎁 <b>Abaalmarin gudbin ah ayaa la helay</b>\n\n<b>${amount} Birr</b> ayaa jeebkaaga lagu daray sababtoo ah ciyaartoy aad martiqaaday ayaa sameeyay dhigaalkiisii ugu horreeyay. Xiriirkaaga wadaag!`,
+  om: (amount) => `🎁 <b>Badhaas affeeramaa argameera</b>\n\n<b>${amount} Birr</b> wallet keessatti dabalamera sababii taphaa ati affeerte dhigaal isaa jalqabaa godhe. Liinkii kee qooduu itti fufi!`,
+};
+
+const depositDecisionPlayerText: Record<BotLanguage, (amount: string, reason: string) => string> = {
+  en: (amount, reason) => `Deposit ${amount} Birr approved and credited to your wallet.${reason ? `\n\nNote: ${reason}` : ''}`,
+  am: (amount, reason) => `የ${amount} ብር ተቀማጭዎ ተረጋግጦ ወደ ዋሌትዎ ገብቷል።${reason ? `\n\nማስታወሻ፦ ${reason}` : ''}`,
+  so: (amount, reason) => `Dhigaalka ${amount} Birr waa la xaqiijiyay oo jeebkaaga lagu daray.${reason ? `\n\nFiiro: ${reason}` : ''}`,
+  om: (amount, reason) => `Dhigaal ${amount} Birr mirkanaa'ee wallet keetti galera.${reason ? `\n\nHubachiisa: ${reason}` : ''}`,
+};
+
+const depositRejectedPlayerText: Record<BotLanguage, (amount: string, reason: string) => string> = {
+  en: (amount, reason) => `Deposit ${amount} Birr was not approved.${reason ? `\n\nReason: ${reason}` : ''}\n\nContact support if you need help.`,
+  am: (amount, reason) => `የ${amount} ብር ተቀማጭዎ አልተረጋገጠም።${reason ? `\n\nምክንያት፦ ${reason}` : ''}\n\nእርዳታ ከፈለጉ ድጋፍን ያግኙ።`,
+  so: (amount, reason) => `Dhigaalka ${amount} Birr lama ansixin.${reason ? `\n\nSabab: ${reason}` : ''}\n\nHaddii aad caawimaad u baahan tahay la xiriir taageerada.`,
+  om: (amount, reason) => `Dhigaal ${amount} Birr hin mirkanaa'in.${reason ? `\n\nSababii: ${reason}` : ''}\n\nGargaarsa barbaaddatte deeggarsa qunnami.`,
+};
+
+const depositNeedsInfoPlayerText: Record<BotLanguage, (amount: string, reason: string) => string> = {
+  en: (amount, reason) => `Your deposit ${amount} Birr needs more information.${reason ? `\n\n${reason}` : ''}\n\nOpen the wallet and submit the missing details.`,
+  am: (amount, reason) => `የ${amount} ብር ተቀማጭዎ ተጨማሪ መረጃ ይፈልጋል።${reason ? `\n\n${reason}` : ''}\n\nዋሌቱን ከፍተው የጎደለውን መረጃ ያስገቡ።`,
+  so: (amount, reason) => `Dhigaalkaaga ${amount} Birr wuxuu u baahan yahay macluumaad dheeraad ah.${reason ? `\n\n${reason}` : ''}\n\nFur jeebka oo geli faahfaahinta maqan.`,
+  om: (amount, reason) => `Dhigaal kee ${amount} Birr odeeffannoo dabalataa barbaada.${reason ? `\n\n${reason}` : ''}\n\nWallet baniitii odeeffannoo hir'ate galchi.`,
+};
+
+async function notifyPlayerDepositDecision(env: Env, userId: number, status: 'approved' | 'rejected' | 'needs_info', amountSantim: number, reason: string): Promise<void> {
+  if (!env.TELEGRAM_BOT_TOKEN) return;
+  const user = await env.DB.prepare('SELECT telegram_id, language FROM users WHERE id = ?').bind(userId)
+    .first<{ telegram_id: number; language: string | null }>().catch(() => null);
+  if (!user || !Number.isSafeInteger(user.telegram_id) || user.telegram_id <= 0) return;
+  const language = botLanguage(user.language || undefined);
+  const amount = (amountSantim / 100).toLocaleString();
+  const text = status === 'approved'
+    ? depositDecisionPlayerText[language](amount, reason)
+    : status === 'rejected'
+      ? depositRejectedPlayerText[language](amount, reason)
+      : depositNeedsInfoPlayerText[language](amount, reason);
+  await telegramApi<unknown>(env.TELEGRAM_BOT_TOKEN, 'sendMessage', { chat_id: user.telegram_id, text }).catch(() => undefined);
+}
+
+async function notifyPendingReferralBonuses(env: Env, depositId?: string): Promise<void> {
+  if (!env.TELEGRAM_BOT_TOKEN) return;
+  const rows = await env.DB.prepare(`SELECT r.referred_user_id, r.bonus_amount_santim, u.telegram_id, u.language
+    FROM referrals r JOIN users u ON u.id = r.referrer_user_id
+    WHERE r.bonus_paid_at IS NOT NULL AND r.bonus_notified_at IS NULL
+      AND (? IS NULL OR r.bonus_deposit_id = ?)
+    ORDER BY r.bonus_paid_at LIMIT 20`).bind(depositId || null, depositId || null)
+    .all<{ referred_user_id: number; bonus_amount_santim: number | null; telegram_id: number; language: string | null }>()
+    .catch(() => null);
+  for (const row of rows?.results || []) {
+    if (!Number.isSafeInteger(row.telegram_id) || row.telegram_id <= 0) continue;
+    const amount = ((row.bonus_amount_santim || 2000) / 100).toLocaleString();
+    await telegramApi<unknown>(env.TELEGRAM_BOT_TOKEN, 'sendMessage', {
+      chat_id: row.telegram_id,
+      text: referralBonusText[botLanguage(row.language || undefined)](amount),
+      parse_mode: 'HTML',
+    }).catch(() => undefined);
+    await env.DB.prepare('UPDATE referrals SET bonus_notified_at = CURRENT_TIMESTAMP WHERE referred_user_id = ? AND bonus_notified_at IS NULL')
+      .bind(row.referred_user_id).run().catch(() => undefined);
+  }
+}
+
+async function referralDashboard(env: Env, userId: number): Promise<Response> {
+  const code = await ensureUserReferralCode(env, userId);
+  if (!code) return json({ error: 'Your referral link could not be prepared. Try again shortly.' }, 503);
+  const [stats, bonusSantim] = await Promise.all([
+    env.DB.prepare(`SELECT
+        COUNT(*) AS invited,
+        SUM(CASE WHEN bonus_paid_at IS NOT NULL THEN 1 ELSE 0 END) AS deposited,
+        COALESCE(SUM(CASE WHEN bonus_paid_at IS NOT NULL THEN bonus_amount_santim ELSE 0 END), 0) AS earned_santim
+      FROM referrals WHERE referrer_user_id = ?`).bind(userId).first<{ invited: number; deposited: number | null; earned_santim: number | null }>(),
+    referralBonusSantim(env),
+  ]);
+  const bot = (env.BOT_USERNAME || 'Dire_Bet_bot').replace(/^@/, '');
+  return json({
+    code,
+    shareLink: `https://t.me/${encodeURIComponent(bot)}?start=ref_${encodeURIComponent(code)}`,
+    invited: stats?.invited || 0,
+    deposited: stats?.deposited || 0,
+    earned: (stats?.earned_santim || 0) / 100,
+    bonusBirr: bonusSantim / 100,
+  });
+}
+
+async function serveMediaAsset(env: Env, id: string): Promise<Response> {
+  if (!/^[A-Za-z0-9-]{8,64}$/.test(id)) return new Response(null, { status: 404 });
+  const row = await env.DB.prepare('SELECT content_type, bytes, byte_size FROM media_assets WHERE id = ?')
+    .bind(id).first<{ content_type: string; bytes: ArrayBuffer | Uint8Array; byte_size: number }>().catch(() => null);
+  if (!row) return new Response(null, { status: 404, headers: { 'Cache-Control': 'public, max-age=60' } });
+  const bytes = row.bytes instanceof Uint8Array ? row.bytes : new Uint8Array(row.bytes);
+  const body = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+  return new Response(body, {
+    status: 200,
+    headers: {
+      'Content-Type': row.content_type,
+      'Content-Length': String(row.byte_size || bytes.byteLength),
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+}
+
+async function publicContent(env: Env, url: URL): Promise<Response> {
+  const kind = url.searchParams.get('kind') || '';
+  if (kind && !CONTENT_KINDS.includes(kind as ContentKind)) return json({ error: 'Content type is invalid.' }, 400);
+  const rows = kind
+    ? await env.DB.prepare(`SELECT * FROM content_items
+        WHERE kind = ? AND enabled = 1 AND deleted_at IS NULL
+          AND (starts_at IS NULL OR starts_at <= CURRENT_TIMESTAMP)
+          AND (ends_at IS NULL OR ends_at >= CURRENT_TIMESTAMP)
+        ORDER BY sort_order ASC, created_at DESC LIMIT 20`).bind(kind).all<ContentRow>()
+    : await env.DB.prepare(`SELECT * FROM content_items
+        WHERE enabled = 1 AND deleted_at IS NULL
+          AND (starts_at IS NULL OR starts_at <= CURRENT_TIMESTAMP)
+          AND (ends_at IS NULL OR ends_at >= CURRENT_TIMESTAMP)
+        ORDER BY sort_order ASC, created_at DESC LIMIT 20`).all<ContentRow>();
+  return json({ items: rows.results.map(contentView) });
+}
+
+async function adminContentList(env: Env, url: URL, actor: StaffActor): Promise<Response> {
+  if (!staffHasPermission(actor, 'content.manage')) return json({ error: 'Content permission is required.' }, 403);
+  const kind = url.searchParams.get('kind') || '';
+  if (kind && !CONTENT_KINDS.includes(kind as ContentKind)) return json({ error: 'Content type is invalid.' }, 400);
+  const includeDeleted = url.searchParams.get('includeDeleted') === '1';
+  const deletedClause = includeDeleted ? '' : 'AND deleted_at IS NULL';
+  const rows = kind
+    ? await env.DB.prepare(`SELECT * FROM content_items WHERE kind = ? ${deletedClause} ORDER BY sort_order ASC, created_at DESC LIMIT 200`).bind(kind).all<ContentRow>()
+    : await env.DB.prepare(`SELECT * FROM content_items WHERE 1 = 1 ${deletedClause} ORDER BY sort_order ASC, created_at DESC LIMIT 200`).all<ContentRow>();
+  return json({ items: rows.results.map(contentView) });
+}
+
+async function adminUploadMedia(request: Request, env: Env, actor: StaffActor): Promise<Response> {
+  if (!sameOrigin(request)) return json({ error: 'Origin rejected' }, 403);
+  if (!staffHasPermission(actor, 'content.manage')) return json({ error: 'Content permission is required.' }, 403);
+  const input = await request.json().catch(() => null) as { contentType?: unknown; data?: unknown } | null;
+  const contentType = typeof input?.contentType === 'string' ? input.contentType.toLowerCase() : '';
+  if (!['image/jpeg', 'image/webp', 'image/png'].includes(contentType)) return json({ error: 'Use a JPEG, WebP or PNG image.' }, 400);
+  const data = typeof input?.data === 'string' ? input.data.replace(/^data:[^,]+,/, '') : '';
+  if (!data || data.length > 620_000) return json({ error: 'The image is too large. Compress it below 400 KB.' }, 413);
+  let bytes: Uint8Array;
+  try {
+    const binary = atob(data);
+    bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  } catch { return json({ error: 'The image data is invalid.' }, 400); }
+  if (bytes.byteLength < 16 || bytes.byteLength > 450_000) return json({ error: 'The image must be smaller than 400 KB.' }, 413);
+  const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  const isPng = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+  const isWebp = bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50;
+  if ((contentType === 'image/jpeg' && !isJpeg) || (contentType === 'image/png' && !isPng) || (contentType === 'image/webp' && !isWebp)) {
+    return json({ error: 'The image file does not match its type.' }, 400);
+  }
+  const id = crypto.randomUUID();
+  await env.DB.prepare(`INSERT INTO media_assets (id, content_type, bytes, byte_size, created_by) VALUES (?, ?, ?, ?, ?)`)
+    .bind(id, contentType, bytes.buffer, bytes.byteLength, actor.userId).run();
+  await recordStaffAudit(env, actor, 'CONTENT_MEDIA_UPLOADED', 'media', id, null, { contentType, byteSize: bytes.byteLength }).catch(() => undefined);
+  return json({ media: { id, url: `/api/media/${id}`, contentType, byteSize: bytes.byteLength } }, 201);
+}
+
+async function adminCreateContent(request: Request, env: Env, actor: StaffActor): Promise<Response> {
+  if (!sameOrigin(request)) return json({ error: 'Origin rejected' }, 403);
+  if (!staffHasPermission(actor, 'content.manage')) return json({ error: 'Content permission is required.' }, 403);
+  const parsed = parseContentInput(await request.json().catch(() => null));
+  if (!parsed.ok) return json({ error: parsed.error }, 400);
+  if (parsed.input.imageMediaId) {
+    const media = await env.DB.prepare('SELECT id FROM media_assets WHERE id = ?').bind(parsed.input.imageMediaId).first();
+    if (!media) return json({ error: 'The selected image is not available.' }, 400);
+  }
+  const id = crypto.randomUUID();
+  const input = parsed.input;
+  await env.DB.prepare(`INSERT INTO content_items
+    (id, kind, title, body, image_media_id, link_url, enabled, sort_order, starts_at, ends_at, created_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(id, input.kind, input.title, input.body, input.imageMediaId, input.linkUrl, input.enabled ? 1 : 0, input.sortOrder, input.startsAt, input.endsAt, actor.userId).run();
+  await recordStaffAudit(env, actor, 'CONTENT_CREATED', 'content', id, null, { ...input }).catch(() => undefined);
+  const row = await env.DB.prepare('SELECT * FROM content_items WHERE id = ?').bind(id).first<ContentRow>();
+  return json({ item: row ? contentView(row) : null }, 201);
+}
+
+async function adminUpdateContent(request: Request, env: Env, actor: StaffActor, id: string): Promise<Response> {
+  if (!sameOrigin(request)) return json({ error: 'Origin rejected' }, 403);
+  if (!staffHasPermission(actor, 'content.manage')) return json({ error: 'Content permission is required.' }, 403);
+  const old = await env.DB.prepare('SELECT * FROM content_items WHERE id = ? AND deleted_at IS NULL').bind(id).first<ContentRow>();
+  if (!old) return json({ error: 'Content item not found.' }, 404);
+  const parsed = parseContentInput(await request.json().catch(() => null));
+  if (!parsed.ok) return json({ error: parsed.error }, 400);
+  if (parsed.input.imageMediaId) {
+    const media = await env.DB.prepare('SELECT id FROM media_assets WHERE id = ?').bind(parsed.input.imageMediaId).first();
+    if (!media) return json({ error: 'The selected image is not available.' }, 400);
+  }
+  const input = parsed.input;
+  await env.DB.prepare(`UPDATE content_items SET kind = ?, title = ?, body = ?, image_media_id = ?, link_url = ?,
+    enabled = ?, sort_order = ?, starts_at = ?, ends_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
+    .bind(input.kind, input.title, input.body, input.imageMediaId, input.linkUrl, input.enabled ? 1 : 0, input.sortOrder, input.startsAt, input.endsAt, id).run();
+  await recordStaffAudit(env, actor, 'CONTENT_UPDATED', 'content', id,
+    { kind: old.kind, title: old.title, enabled: old.enabled === 1, sortOrder: old.sort_order },
+    { ...input }).catch(() => undefined);
+  const row = await env.DB.prepare('SELECT * FROM content_items WHERE id = ?').bind(id).first<ContentRow>();
+  return json({ item: row ? contentView(row) : null });
+}
+
+async function adminDeleteContent(request: Request, env: Env, actor: StaffActor, id: string): Promise<Response> {
+  if (!staffHasPermission(actor, 'content.manage')) return json({ error: 'Content permission is required.' }, 403);
+  if (!sameOrigin(request)) return json({ error: 'Origin rejected' }, 403);
+  const old = await env.DB.prepare('SELECT * FROM content_items WHERE id = ? AND deleted_at IS NULL').bind(id).first<ContentRow>();
+  if (!old) return json({ error: 'Content item not found.' }, 404);
+  await env.DB.prepare('UPDATE content_items SET deleted_at = CURRENT_TIMESTAMP, enabled = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?').bind(id).run();
+  await recordStaffAudit(env, actor, 'CONTENT_DELETED', 'content', id,
+    { kind: old.kind, title: old.title, enabled: old.enabled === 1 }, { deleted: true }).catch(() => undefined);
+  return json({ ok: true });
+}
+
+type StaffRow = { id: string; telegram_id: number; role: string; permissions: string; active: number; created_at: string; updated_at: string; first_name: string | null; username: string | null; web_username: string | null };
+
+function staffRowView(row: StaffRow) {
+  return {
+    id: row.id,
+    telegramId: row.telegram_id,
+    role: row.role === 'admin' ? 'admin' : 'sub_admin',
+    permissions: normalizeStaffPermissions('sub_admin', row.permissions),
+    active: row.active === 1,
+    name: row.web_username || (row.username ? `@${row.username}` : row.first_name || null),
+    linked: Boolean(row.first_name),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+async function adminStaffList(env: Env): Promise<Response> {
+  const rows = await env.DB.prepare(`SELECT s.id, s.telegram_id, s.role, s.permissions, s.active, s.created_at, s.updated_at,
+      u.first_name, u.username, u.web_username
+    FROM staff_members s LEFT JOIN users u ON u.telegram_id = s.telegram_id
+    ORDER BY s.created_at ASC LIMIT 200`).all<StaffRow>();
+  const owner = env.SUPER_ADMIN_TELEGRAM_ID && /^\d+$/.test(env.SUPER_ADMIN_TELEGRAM_ID)
+    ? { id: 'owner', telegramId: Number(env.SUPER_ADMIN_TELEGRAM_ID), role: 'admin', permissions: [...STAFF_PERMISSIONS], active: true, name: 'Main admin', linked: true, owner: true }
+    : null;
+  return json({ owner, staff: rows.results.map(staffRowView) });
+}
+
+function parseTelegramId(value: unknown): number | null {
+  const number = typeof value === 'number' ? value : typeof value === 'string' && /^\d{4,20}$/.test(value.trim()) ? Number(value.trim()) : NaN;
+  return Number.isSafeInteger(number) && number > 0 ? number : null;
+}
+
+async function adminCreateStaff(request: Request, env: Env, actor: StaffActor): Promise<Response> {
+  if (!sameOrigin(request)) return json({ error: 'Origin rejected' }, 403);
+  if (!staffIsAdmin(actor)) return json({ error: 'Only the main admin can add staff.' }, 403);
+  const input = await request.json().catch(() => null) as { telegramId?: unknown; permissions?: unknown } | null;
+  const telegramId = parseTelegramId(input?.telegramId);
+  if (!telegramId) return json({ error: 'Enter a valid numeric Telegram ID.' }, 400);
+  if (env.SUPER_ADMIN_TELEGRAM_ID && String(telegramId) === env.SUPER_ADMIN_TELEGRAM_ID) return json({ error: 'The main admin is already the owner.' }, 409);
+  const permissions = input?.permissions === undefined ? [...STAFF_PERMISSIONS] : parseStaffPermissions(input.permissions);
+  if (input?.permissions !== undefined && (!Array.isArray(input.permissions) || permissions.length !== new Set(input.permissions).size)) {
+    return json({ error: 'Choose only the supported staff permissions.' }, 400);
+  }
+  if (permissions.length === 0) return json({ error: 'Choose at least one staff permission.' }, 400);
+  const id = crypto.randomUUID();
+  try {
+    await env.DB.prepare(`INSERT INTO staff_members (id, telegram_id, role, permissions, active, added_by)
+      VALUES (?, ?, 'sub_admin', ?, 1, ?)`)
+      .bind(id, telegramId, JSON.stringify(permissions), actor.userId).run();
+  } catch { return json({ error: 'That Telegram ID is already on the staff list.' }, 409); }
+  await recordStaffAudit(env, actor, 'STAFF_ADDED', 'staff', id, null, { telegramId, permissions, active: true }).catch(() => undefined);
+  const row = await env.DB.prepare(`SELECT s.id, s.telegram_id, s.role, s.permissions, s.active, s.created_at, s.updated_at,
+      u.first_name, u.username, u.web_username FROM staff_members s LEFT JOIN users u ON u.telegram_id = s.telegram_id WHERE s.id = ?`)
+    .bind(id).first<StaffRow>();
+  return json({ staff: row ? staffRowView(row) : null }, 201);
+}
+
+async function adminUpdateStaff(request: Request, env: Env, actor: StaffActor, id: string): Promise<Response> {
+  if (!sameOrigin(request)) return json({ error: 'Origin rejected' }, 403);
+  if (!staffIsAdmin(actor)) return json({ error: 'Only the main admin can change staff.' }, 403);
+  const old = await env.DB.prepare('SELECT id, telegram_id, permissions, active FROM staff_members WHERE id = ?')
+    .bind(id).first<{ id: string; telegram_id: number; permissions: string; active: number }>();
+  if (!old) return json({ error: 'Staff member not found.' }, 404);
+  const input = await request.json().catch(() => null) as { active?: unknown; permissions?: unknown } | null;
+  if (!input || (input.active === undefined && input.permissions === undefined)) return json({ error: 'Choose an active switch or permission change.' }, 400);
+  if (input.active !== undefined && typeof input.active !== 'boolean') return json({ error: 'The active switch is invalid.' }, 400);
+  const permissions = input.permissions === undefined ? parseStaffPermissions(old.permissions) : parseStaffPermissions(input.permissions);
+  if (input.permissions !== undefined && (!Array.isArray(input.permissions) || permissions.length !== new Set(input.permissions).size)) {
+    return json({ error: 'Choose only the supported staff permissions.' }, 400);
+  }
+  if (permissions.length === 0) return json({ error: 'Keep at least one staff permission.' }, 400);
+  const active = input.active === undefined ? old.active === 1 : input.active;
+  await env.DB.prepare('UPDATE staff_members SET permissions = ?, active = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+    .bind(JSON.stringify(permissions), active ? 1 : 0, id).run();
+  await recordStaffAudit(env, actor, active ? 'STAFF_UPDATED' : 'STAFF_DISABLED', 'staff', id,
+    { active: old.active === 1, permissions: parseStaffPermissions(old.permissions) },
+    { active, permissions }).catch(() => undefined);
+  return json({ ok: true, active, permissions });
+}
+
+async function adminDeleteStaff(request: Request, env: Env, actor: StaffActor, id: string): Promise<Response> {
+  if (!staffIsAdmin(actor)) return json({ error: 'Only the main admin can remove staff.' }, 403);
+  if (!sameOrigin(request)) return json({ error: 'Origin rejected' }, 403);
+  const old = await env.DB.prepare('SELECT id, telegram_id, permissions, active FROM staff_members WHERE id = ?')
+    .bind(id).first<{ id: string; telegram_id: number; permissions: string; active: number }>();
+  if (!old) return json({ error: 'Staff member not found.' }, 404);
+  await env.DB.prepare('DELETE FROM staff_members WHERE id = ?').bind(id).run();
+  await recordStaffAudit(env, actor, 'STAFF_REMOVED', 'staff', id,
+    { telegramId: old.telegram_id, active: old.active === 1, permissions: parseStaffPermissions(old.permissions) }, null).catch(() => undefined);
+  return json({ ok: true });
+}
+
+async function adminActivityLog(env: Env, url: URL): Promise<Response> {
+  const page = Math.max(1, Math.min(5000, Number(url.searchParams.get('page') || 1) || 1));
+  const limit = Math.max(1, Math.min(100, Number(url.searchParams.get('limit') || 50) || 50));
+  const action = (url.searchParams.get('action') || '').trim().slice(0, 80);
+  const actor = (url.searchParams.get('actor') || '').trim().slice(0, 30);
+  const from = (url.searchParams.get('from') || '').trim().slice(0, 40);
+  const to = (url.searchParams.get('to') || '').trim().slice(0, 40);
+  const where: string[] = [];
+  const values: unknown[] = [];
+  if (action) { where.push('action LIKE ?'); values.push(`%${action.toUpperCase()}%`); }
+  if (actor) { where.push('(CAST(actor_telegram_id AS TEXT) = ? OR actor_id = ?)'); values.push(actor, actor); }
+  if (from && Number.isFinite(Date.parse(from))) { where.push('created_at >= ?'); values.push(new Date(from).toISOString()); }
+  if (to && Number.isFinite(Date.parse(to))) { where.push('created_at <= ?'); values.push(new Date(to).toISOString()); }
+  const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const [rows, total] = await Promise.all([
+    env.DB.prepare(`SELECT id, actor_type, actor_id, actor_telegram_id, actor_role, action, entity_type, entity_id,
+        before_json, after_json, created_at FROM audit_logs ${clause}
+      ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`)
+      .bind(...values, limit, (page - 1) * limit).all<{
+        id: string; actor_type: string; actor_id: string | null; actor_telegram_id: number | null; actor_role: string | null;
+        action: string; entity_type: string; entity_id: string | null; before_json: string | null; after_json: string | null; created_at: string;
+      }>(),
+    env.DB.prepare(`SELECT COUNT(*) AS count FROM audit_logs ${clause}`).bind(...values).first<{ count: number }>(),
+  ]);
+  return json({
+    page,
+    limit,
+    total: total?.count || 0,
+    entries: rows.results.map((row) => ({
+      id: row.id,
+      actorType: row.actor_type,
+      actorId: row.actor_id,
+      actorTelegramId: row.actor_telegram_id,
+      actorRole: row.actor_role,
+      action: row.action,
+      entityType: row.entity_type,
+      entityId: row.entity_id,
+      before: safeJsonParse(row.before_json),
+      after: safeJsonParse(row.after_json),
+      createdAt: row.created_at,
+    })),
+  });
+}
+
+async function adminReferralSettings(env: Env): Promise<Response> {
+  return json({ bonusBirr: (await referralBonusSantim(env)) / 100 });
+}
+
+async function updateAdminReferralSettings(request: Request, env: Env, actor: StaffActor): Promise<Response> {
+  if (!sameOrigin(request)) return json({ error: 'Origin rejected' }, 403);
+  if (!staffIsAdmin(actor)) return json({ error: 'Only the main admin can change the referral bonus.' }, 403);
+  const input = await request.json().catch(() => null) as { bonusBirr?: unknown } | null;
+  const bonusBirr = Number(input?.bonusBirr);
+  if (!Number.isSafeInteger(bonusBirr) || bonusBirr < 1 || bonusBirr > 10_000) return json({ error: 'Enter a whole Birr amount from 1 to 10,000.' }, 400);
+  const before = await referralBonusSantim(env);
+  await env.DB.prepare(`INSERT INTO application_settings (key, value, updated_at) VALUES ('referral_bonus_santim', ?, CURRENT_TIMESTAMP)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`)
+    .bind(String(bonusBirr * 100)).run();
+  await recordStaffAudit(env, actor, 'REFERRAL_BONUS_UPDATED', 'application_setting', 'referral_bonus_santim',
+    { bonusSantim: before }, { bonusSantim: bonusBirr * 100 }).catch(() => undefined);
+  return json({ ok: true, bonusBirr });
+}
+
 async function adminActivationStatus(env: Env): Promise<Response> {
   const row = await env.DB.prepare('SELECT minimum_age, approved_at FROM activation_records ORDER BY approved_at DESC, id DESC LIMIT 1').first<{ minimum_age: number; approved_at: string }>();
   return json({ active: await moneyActivationRecorded(env), simulationEnabled: env.SIMULATED_WALLET_ENABLED === 'true', configured: env.REAL_MONEY_ENABLED === 'true' && env.DEMO_MODE === 'false', record: row || null });
@@ -1832,7 +2291,11 @@ async function createRealDeposit(request: Request, env: Env, userId: number, ctx
   };
   if (ctx) {
     ctx.waitUntil(notifyNewDeposit(env, notice, checkerSettings.mode).catch(() => undefined));
-    if (checkerSettings.mode !== 'off') ctx.waitUntil(runDepositCheck(env, id).catch(() => undefined));
+    if (checkerSettings.mode !== 'off') {
+      ctx.waitUntil(runDepositCheck(env, id)
+        .then(() => notifyPendingReferralBonuses(env, id))
+        .catch(() => undefined));
+    }
   }
   return json({ requestId: id, status: 'pending', verificationStatus, verified: false, autoApproved: false, simulationOnly: mode === 'simulation' }, 201);
 }
@@ -1878,25 +2341,48 @@ async function createRealWithdrawal(request: Request, env: Env, userId: number, 
   return json({ requestId: id, status: 'pending', simulationOnly: mode === 'simulation' }, 201);
 }
 
-async function adminWalletList(env: Env, adminId: number, kind: 'deposits' | 'withdrawals'): Promise<Response> {
+async function adminWalletList(env: Env, kind: 'deposits' | 'withdrawals', url: URL): Promise<Response> {
   const mode = await walletMode(env);
-  if (!mode) return json({ requests: [], count: 0, simulationOnly: false });
+  if (!mode) return json({ requests: [], count: 0, total: 0, page: 1, limit: 20, simulationOnly: false });
   const walletKind = mode === 'real' ? 'real' : 'demo';
   const simulationOnly = mode === 'simulation' ? 1 : 0;
+  const view = kind === 'deposits' && url.searchParams.get('view') === 'all' ? 'all' : kind === 'deposits' ? 'needs_review' : 'all';
+  const page = Math.max(1, Math.min(1000, Number(url.searchParams.get('page') || 1) || 1));
+  const limit = Math.max(1, Math.min(100, Number(url.searchParams.get('limit') || 20) || 20));
+  const offset = (page - 1) * limit;
+  const query = (url.searchParams.get('q') || '').trim().slice(0, 80).toLowerCase();
   if (kind === 'deposits') {
-    const rows = await env.DB.prepare(`SELECT d.id, d.user_id, d.provider, d.amount_santim, d.provider_reference, d.status, d.review_reason, d.created_at, d.reviewed_at,
-      d.simulation_only, d.verification_status, d.decided_by, d.decided_at, d.decision_note,
-      v.verdict AS verification_verdict, v.reason_codes AS verification_reason_codes, v.receipt_url AS verification_receipt_url, v.attempts AS verification_attempts,
-      u.first_name, u.username, u.web_username, d.proof_method, d.review_flags, EXISTS(SELECT 1 FROM receipt_blobs b WHERE b.deposit_request_id = d.id) AS has_receipt,
-      CASE WHEN d.confirmation_sms_ciphertext IS NOT NULL THEN 1 ELSE 0 END AS has_sms
-      FROM deposit_requests d JOIN users u ON u.id = d.user_id
-      LEFT JOIN deposit_verifications v ON v.deposit_id = d.id
-      WHERE d.wallet_kind = ? AND d.simulation_only = ? ORDER BY d.created_at DESC LIMIT 100`).bind(walletKind, simulationOnly).all<{
-        id: string; user_id: number; provider: PaymentProvider; amount_santim: number; provider_reference: string | null; status: string; review_reason: string | null; created_at: string; reviewed_at: string | null;
-        simulation_only: number; verification_status: string; decided_by: string | null; decided_at: string | null; decision_note: string | null;
-        verification_verdict: string | null; verification_reason_codes: string | null; verification_receipt_url: string | null; verification_attempts: number | null;
-        first_name: string; username: string | null; web_username: string | null; proof_method: 'receipt' | 'sms'; review_flags: string | null; has_receipt: number; has_sms: number;
-      }>();
+    const where: string[] = ['d.wallet_kind = ?', 'd.simulation_only = ?'];
+    const values: unknown[] = [walletKind, simulationOnly];
+    if (view === 'needs_review') where.push("d.status IN ('pending','needs_info')");
+    if (query) {
+      where.push(`(LOWER(d.id) LIKE ? OR LOWER(COALESCE(d.provider_reference,'')) LIKE ? OR LOWER(u.first_name) LIKE ?
+        OR LOWER(COALESCE(u.username,'')) LIKE ? OR LOWER(COALESCE(u.web_username,'')) LIKE ?
+        OR CAST(u.telegram_id AS TEXT) LIKE ? OR CAST(d.amount_santim AS TEXT) LIKE ?)`);
+      const like = `%${query}%`;
+      values.push(like, like, like, like, like, like, like);
+    }
+    const clause = `WHERE ${where.join(' AND ')}`;
+    const order = view === 'needs_review' ? 'ORDER BY d.created_at ASC, d.id ASC' : 'ORDER BY d.created_at DESC, d.id DESC';
+    const [rows, total] = await Promise.all([
+      env.DB.prepare(`SELECT d.id, d.user_id, d.provider, d.amount_santim, d.provider_reference, d.status, d.review_reason, d.created_at, d.reviewed_at,
+        d.simulation_only, d.verification_status, d.decided_by, d.decided_at, d.decision_note,
+        v.verdict AS verification_verdict, v.reason_codes AS verification_reason_codes, v.receipt_url AS verification_receipt_url, v.attempts AS verification_attempts,
+        u.telegram_id, u.first_name, u.username, u.web_username, d.proof_method, d.review_flags, EXISTS(SELECT 1 FROM receipt_blobs b WHERE b.deposit_request_id = d.id) AS has_receipt,
+        CASE WHEN d.confirmation_sms_ciphertext IS NOT NULL THEN 1 ELSE 0 END AS has_sms,
+        rv.first_name AS reviewer_first_name, rv.username AS reviewer_username, rv.web_username AS reviewer_web_username
+        FROM deposit_requests d JOIN users u ON u.id = d.user_id
+        LEFT JOIN deposit_verifications v ON v.deposit_id = d.id
+        LEFT JOIN users rv ON CAST(rv.id AS TEXT) = d.reviewed_by
+        ${clause} ${order} LIMIT ? OFFSET ?`).bind(...values, limit, offset).all<{
+          id: string; user_id: number; provider: PaymentProvider; amount_santim: number; provider_reference: string | null; status: string; review_reason: string | null; created_at: string; reviewed_at: string | null;
+          simulation_only: number; verification_status: string; decided_by: string | null; decided_at: string | null; decision_note: string | null;
+          verification_verdict: string | null; verification_reason_codes: string | null; verification_receipt_url: string | null; verification_attempts: number | null;
+          telegram_id: number; first_name: string; username: string | null; web_username: string | null; proof_method: 'receipt' | 'sms'; review_flags: string | null; has_receipt: number; has_sms: number;
+          reviewer_first_name: string | null; reviewer_username: string | null; reviewer_web_username: string | null;
+        }>(),
+      env.DB.prepare(`SELECT COUNT(*) AS count FROM deposit_requests d JOIN users u ON u.id = d.user_id ${clause}`).bind(...values).first<{ count: number }>(),
+    ]);
     const details = await Promise.all(rows.results.map(async (row) => {
       const protectedFields = await env.DB.prepare('SELECT sender_phone_ciphertext, confirmation_sms_ciphertext FROM deposit_requests WHERE id = ?').bind(row.id).first<{ sender_phone_ciphertext: string | null; confirmation_sms_ciphertext: string | null }>();
       let senderPhone = ''; let confirmationSmsPreview = '';
@@ -1910,6 +2396,7 @@ async function adminWalletList(env: Env, adminId: number, kind: 'deposits' | 'wi
       return {
         ...row,
         player: row.web_username || (row.username ? `@${row.username}` : row.first_name),
+        reviewerName: row.reviewer_web_username || (row.reviewer_username ? `@${row.reviewer_username}` : row.reviewer_first_name || null),
         amount: row.amount_santim / 100,
         senderPhone,
         confirmationSmsPreview,
@@ -1923,17 +2410,29 @@ async function adminWalletList(env: Env, adminId: number, kind: 'deposits' | 'wi
         } : null,
       };
     }));
-    return json({ requests: details, count: details.length, simulationOnly: mode === 'simulation' });
+    return json({ requests: details, count: details.length, total: total?.count || 0, page, limit, view, simulationOnly: mode === 'simulation' });
   }
-  const rows = await env.DB.prepare(`SELECT w.id, w.user_id, w.provider, w.amount_santim, w.status, w.review_reason, w.created_at, w.reviewed_at,
-    w.simulation_only, COALESCE(wallet.balance_santim, 0) AS balance_santim, u.first_name, u.username, u.web_username
-    FROM withdrawal_requests w JOIN users u ON u.id = w.user_id
-    LEFT JOIN wallets wallet ON wallet.user_id = w.user_id AND wallet.wallet_kind = w.wallet_kind
-    WHERE w.wallet_kind = ? AND w.simulation_only = ? ORDER BY w.created_at DESC LIMIT 100`).bind(walletKind, simulationOnly).all<{
-      id: string; user_id: number; provider: PaymentProvider; amount_santim: number; status: string; review_reason: string | null; created_at: string; reviewed_at: string | null;
-      simulation_only: number; balance_santim: number;
-      first_name: string; username: string | null; web_username: string | null;
-    }>();
+  const where: string[] = ['w.wallet_kind = ?', 'w.simulation_only = ?'];
+  const values: unknown[] = [walletKind, simulationOnly];
+  if (query) {
+    where.push(`(LOWER(w.id) LIKE ? OR LOWER(u.first_name) LIKE ? OR LOWER(COALESCE(u.username,'')) LIKE ?
+      OR LOWER(COALESCE(u.web_username,'')) LIKE ? OR CAST(u.telegram_id AS TEXT) LIKE ? OR CAST(w.amount_santim AS TEXT) LIKE ?)`);
+    const like = `%${query}%`;
+    values.push(like, like, like, like, like, like);
+  }
+  const clause = `WHERE ${where.join(' AND ')}`;
+  const [rows, total] = await Promise.all([
+    env.DB.prepare(`SELECT w.id, w.user_id, w.provider, w.amount_santim, w.status, w.review_reason, w.created_at, w.reviewed_at,
+      w.simulation_only, COALESCE(wallet.balance_santim, 0) AS balance_santim, u.telegram_id, u.first_name, u.username, u.web_username
+      FROM withdrawal_requests w JOIN users u ON u.id = w.user_id
+      LEFT JOIN wallets wallet ON wallet.user_id = w.user_id AND wallet.wallet_kind = w.wallet_kind
+      ${clause} ORDER BY w.created_at DESC LIMIT ? OFFSET ?`).bind(...values, limit, offset).all<{
+        id: string; user_id: number; provider: PaymentProvider; amount_santim: number; status: string; review_reason: string | null; created_at: string; reviewed_at: string | null;
+        simulation_only: number; balance_santim: number; telegram_id: number;
+        first_name: string; username: string | null; web_username: string | null;
+      }>(),
+    env.DB.prepare(`SELECT COUNT(*) AS count FROM withdrawal_requests w JOIN users u ON u.id = w.user_id ${clause}`).bind(...values).first<{ count: number }>(),
+  ]);
   const details = await Promise.all(rows.results.map(async (row) => {
     const protectedFields = await env.DB.prepare('SELECT destination_phone_ciphertext, account_holder_ciphertext FROM withdrawal_requests WHERE id = ?').bind(row.id).first<{ destination_phone_ciphertext: string | null; account_holder_ciphertext: string | null }>();
     let destinationPhone = ''; let accountHolderName = '';
@@ -1941,12 +2440,12 @@ async function adminWalletList(env: Env, adminId: number, kind: 'deposits' | 'wi
     try { if (protectedFields?.account_holder_ciphertext) accountHolderName = await decryptContact(protectedFields.account_holder_ciphertext, env.SESSION_SECRET || ''); } catch { /* The request remains visible without its protected field. */ }
     return { ...row, player: row.web_username || (row.username ? `@${row.username}` : row.first_name), amount: row.amount_santim / 100, balance: row.balance_santim / 100, destinationPhone, accountHolderName, simulationOnly: row.simulation_only === 1 };
   }));
-  return json({ requests: details, count: details.length, simulationOnly: mode === 'simulation' });
+  return json({ requests: details, count: details.length, total: total?.count || 0, page, limit, view, simulationOnly: mode === 'simulation' });
 }
 
 async function adminWalletSummary(env: Env): Promise<Response> {
   const mode = await walletMode(env);
-  if (!mode) return json({ simulationOnly: false, pendingDeposits: 0, pendingWithdrawals: 0, approvedWithdrawals: 0, completedWithdrawals: 0, totalWithdrawalAmount: 0 });
+  if (!mode) return json({ simulationOnly: false, pendingDeposits: 0, needsReviewDeposits: 0, pendingWithdrawals: 0, approvedWithdrawals: 0, completedWithdrawals: 0, totalWithdrawalAmount: 0 });
   const walletKind = mode === 'real' ? 'real' : 'demo';
   const simulationOnly = mode === 'simulation' ? 1 : 0;
   const [deposits, withdrawals] = await Promise.all([
@@ -1958,23 +2457,29 @@ async function adminWalletSummary(env: Env): Promise<Response> {
       SUM(CASE WHEN status != 'rejected' THEN amount_santim ELSE 0 END) AS total_santim
       FROM withdrawal_requests WHERE wallet_kind = ? AND simulation_only = ?`).bind(walletKind, simulationOnly).first<{ pending: number | null; approved: number | null; completed: number | null; total_santim: number | null }>(),
   ]);
-  return json({ simulationOnly: mode === 'simulation', pendingDeposits: deposits?.count || 0,
+  return json({ simulationOnly: mode === 'simulation', pendingDeposits: deposits?.count || 0, needsReviewDeposits: deposits?.count || 0,
     pendingWithdrawals: withdrawals?.pending || 0, approvedWithdrawals: withdrawals?.approved || 0,
     completedWithdrawals: withdrawals?.completed || 0, totalWithdrawalAmount: (withdrawals?.total_santim || 0) / 100 });
 }
 
-async function reviewWalletRequest(request: Request, env: Env, adminId: number, kind: 'deposits' | 'withdrawals', id: string, ctx?: ExecutionContext): Promise<Response> {
+async function reviewWalletRequest(request: Request, env: Env, actor: StaffActor, kind: 'deposits' | 'withdrawals', id: string, ctx?: ExecutionContext): Promise<Response> {
   if (!sameOrigin(request)) return json({ error: 'Origin rejected' }, 403);
-  const input = await request.json().catch(() => null) as { status?: unknown; reason?: unknown; paymentReference?: unknown } | null;
+  if (kind === 'withdrawals' && !staffIsAdmin(actor)) return json({ error: 'Only the main admin can review withdrawals.' }, 403);
+  if (!(await allowRateLimit(env, `staff-review:${actor.userId}`, 'review', 40, 60))) return json({ error: 'Too many review actions. Wait a minute and try again.' }, 429);
+  const input = await request.json().catch(() => null) as { status?: unknown; reason?: unknown; paymentReference?: unknown; confirm?: unknown } | null;
   if (!input || typeof input.status !== 'string') return json({ error: 'Choose a valid review action.' }, 400);
   const reason = typeof input.reason === 'string' ? input.reason.trim().slice(0, 500) : '';
-  if ((input.status === 'needs_info' || input.status === 'rejected') && reason.length < 3) return json({ error: 'Add a short note for this request.' }, 400);
+  if ((input.status === 'needs_info' || input.status === 'rejected') && reason.length < 3) return json({ error: 'Add a short reason for this decision.' }, 400);
+  if (kind === 'deposits' && input.status === 'approved' && input.confirm !== true) return json({ error: 'Confirm that you checked the payment before approving.' }, 400);
   const mode = await walletMode(env);
   if (!mode) return json({ error: 'Wallet requests are unavailable until required approvals are recorded.' }, 403);
   const walletKind = mode === 'real' ? 'real' : 'demo';
   const simulationOnly = mode === 'simulation' ? 1 : 0;
-  const table = kind === 'deposits' ? 'deposit_requests' : 'withdrawal_requests';
-  const old = await env.DB.prepare(`SELECT status, wallet_kind, simulation_only, user_id FROM ${table} WHERE id = ?`).bind(id).first<{ status: string; wallet_kind: string; simulation_only: number; user_id: number }>();
+  const old = kind === 'deposits'
+    ? await env.DB.prepare(`SELECT d.status, d.wallet_kind, d.simulation_only, d.user_id, d.provider, d.provider_reference, d.amount_santim
+        FROM deposit_requests d WHERE d.id = ?`).bind(id).first<{ status: string; wallet_kind: string; simulation_only: number; user_id: number; provider: string; provider_reference: string | null; amount_santim: number }>()
+    : await env.DB.prepare(`SELECT status, wallet_kind, simulation_only, user_id, provider, amount_santim, NULL AS provider_reference
+        FROM withdrawal_requests WHERE id = ?`).bind(id).first<{ status: string; wallet_kind: string; simulation_only: number; user_id: number; provider: string; provider_reference: null; amount_santim: number }>();
   if (!old) return json({ error: 'Request not found.' }, 404);
   if (old.wallet_kind !== walletKind || old.simulation_only !== simulationOnly) return json({ error: 'This request belongs to a different wallet mode.' }, 409);
   const transitions = kind === 'deposits'
@@ -1988,6 +2493,12 @@ async function reviewWalletRequest(request: Request, env: Env, adminId: number, 
       if (!(await depositProofCanBeReviewed(env, id))) return json({ error: 'A readable receipt photo or payment SMS is required before approving this deposit.' }, 409);
     }
   }
+  if (kind === 'deposits' && input.status === 'approved' && old.provider_reference) {
+    const reused = await env.DB.prepare(`SELECT id FROM deposit_requests
+      WHERE provider = ? AND provider_reference = ? AND status = 'approved' AND id <> ? LIMIT 1`)
+      .bind(old.provider, old.provider_reference, id).first<{ id: string }>();
+    if (reused) return json({ error: 'This transaction reference was already used by another approved deposit.' }, 409);
+  }
   const paymentReference = typeof input.paymentReference === 'string' ? input.paymentReference.trim().slice(0, 100) : '';
   if (input.status === 'paid' && paymentReference.length < 3) return json({ error: 'Enter the payout transfer reference before marking it complete.' }, 400);
   let result: D1Result;
@@ -1998,39 +2509,52 @@ async function reviewWalletRequest(request: Request, env: Env, adminId: number, 
           decided_by = CASE WHEN ? IN ('approved','rejected') THEN ? ELSE decided_by END,
           decided_at = CASE WHEN ? IN ('approved','rejected') THEN CURRENT_TIMESTAMP ELSE decided_at END,
           decision_note = CASE WHEN ? IN ('approved','rejected') THEN ? ELSE decision_note END
-          WHERE id = ? AND wallet_kind = ? AND simulation_only = ? AND status = ?`)
-        .bind(input.status, reason || null, String(adminId), input.status, input.status, input.status, String(adminId), input.status, input.status, reason || null, id, walletKind, simulationOnly, old.status).run()
+          WHERE id = ? AND wallet_kind = ? AND simulation_only = ? AND status IN ('pending','needs_info')`)
+        .bind(input.status, reason || null, String(actor.userId), input.status, input.status, input.status, String(actor.userId), input.status, input.status, reason || null, id, walletKind, simulationOnly).run()
       : await env.DB.prepare(`UPDATE withdrawal_requests SET status = ?, review_reason = ?, reviewed_by = ?,
           approved_by = CASE WHEN ? = 'approved' THEN ? ELSE approved_by END,
           paid_at = CASE WHEN ? = 'paid' THEN CURRENT_TIMESTAMP ELSE paid_at END,
           payment_reference = CASE WHEN ? = 'paid' THEN ? ELSE payment_reference END,
           reviewed_at = CURRENT_TIMESTAMP
           WHERE id = ? AND wallet_kind = ? AND simulation_only = ? AND status = ?`)
-        .bind(input.status, reason || null, String(adminId), input.status, String(adminId), input.status, input.status, paymentReference || null, id, walletKind, simulationOnly, old.status).run();
+        .bind(input.status, reason || null, String(actor.userId), input.status, String(actor.userId), input.status, input.status, paymentReference || null, id, walletKind, simulationOnly, old.status).run();
   } catch { return json({ error: 'The review could not be saved. No status or balance was changed.' }, 409); }
   if (!result.meta.changes) return json({ error: 'This request has already been reviewed.' }, 409);
-  if (kind === 'deposits' && (input.status === 'approved' || input.status === 'rejected')) {
+  if (kind === 'deposits') {
     const info = await env.DB.prepare(`SELECT d.amount_santim, d.provider, d.provider_reference, d.created_at,
       u.first_name, u.username, u.web_username FROM deposit_requests d JOIN users u ON u.id = d.user_id WHERE d.id = ?`)
       .bind(id).first<{ amount_santim: number; provider: 'telebirr' | 'ebirr'; provider_reference: string | null; created_at: string; first_name: string; username: string | null; web_username: string | null }>()
       .catch(() => null);
-    const admin = await env.DB.prepare('SELECT first_name, username, web_username FROM users WHERE id = ?').bind(adminId)
-      .first<{ first_name: string; username: string | null; web_username: string | null }>().catch(() => null);
     if (info) {
-      const notice: DepositNotice = {
-        depositId: id,
-        userId: old.user_id,
-        player: info.web_username || (info.username ? `@${info.username}` : info.first_name),
-        amountSantim: info.amount_santim,
-        provider: info.provider,
-        reference: info.provider_reference,
-        createdAt: info.created_at,
-      };
-      const adminName = admin?.web_username || (admin?.username ? `@${admin.username}` : admin?.first_name || `Admin ${adminId}`);
-      const task = notifyManualDepositDecision(env, notice, input.status, adminName, reason).catch(() => undefined);
-      if (ctx) ctx.waitUntil(task); else void task;
+      const decision = input.status as 'approved' | 'rejected' | 'needs_info';
+      const playerTask = notifyPlayerDepositDecision(env, old.user_id, decision, info.amount_santim, reason).catch(() => undefined);
+      if (ctx) ctx.waitUntil(playerTask); else void playerTask;
+      if (decision === 'approved' || decision === 'rejected') {
+        const notice: DepositNotice = {
+          depositId: id,
+          userId: old.user_id,
+          player: info.web_username || (info.username ? `@${info.username}` : info.first_name),
+          amountSantim: info.amount_santim,
+          provider: info.provider,
+          reference: info.provider_reference,
+          createdAt: info.created_at,
+        };
+        const task = notifyManualDepositDecision(env, notice, decision, actor.name, reason).catch(() => undefined);
+        if (ctx) ctx.waitUntil(task); else void task;
+      }
     }
   }
+  if (kind === 'deposits' && input.status === 'approved') {
+    const task = notifyPendingReferralBonuses(env, id).catch(() => undefined);
+    if (ctx) ctx.waitUntil(task); else void task;
+  }
+  await recordStaffAudit(env, actor,
+    kind === 'deposits' ? `DEPOSIT_${String(input.status).toUpperCase()}` : `WITHDRAWAL_${String(input.status).toUpperCase()}`,
+    kind === 'deposits' ? 'deposit' : 'withdrawal',
+    id,
+    { status: old.status, amountSantim: old.amount_santim, reference: old.provider_reference },
+    { status: input.status, reason: reason || null, paymentReference: paymentReference || null },
+  ).catch(() => undefined);
   return json({ ok: true, status: input.status, simulationOnly: mode === 'simulation', balanceChanged: (kind === 'deposits' && input.status === 'approved') || (kind === 'withdrawals' && input.status === 'rejected') });
 }
 
@@ -2199,8 +2723,9 @@ async function testAdminReceiptLink(request: Request, env: Env, adminId: number)
   return json(result);
 }
 
-async function recheckDeposit(request: Request, env: Env, adminId: number, id: string): Promise<Response> {
+async function recheckDeposit(request: Request, env: Env, actor: StaffActor, id: string, ctx?: ExecutionContext): Promise<Response> {
   if (!sameOrigin(request)) return json({ error: 'Origin rejected' }, 403);
+  if (!(await allowRateLimit(env, `staff-recheck:${actor.userId}`, 'recheck', 20, 60))) return json({ error: 'Too many re-checks. Wait a minute and try again.' }, 429);
   const mode = await walletMode(env);
   if (!mode) return json({ error: 'Wallet requests are unavailable until required approvals are recorded.' }, 403);
   const walletKind = mode === 'real' ? 'real' : 'demo';
@@ -2212,7 +2737,9 @@ async function recheckDeposit(request: Request, env: Env, adminId: number, id: s
   if (row.wallet_kind !== walletKind || row.simulation_only !== simulationOnly) return json({ error: 'This request belongs to a different wallet mode.' }, 409);
   if (!['pending', 'needs_info'].includes(row.status)) return json({ error: 'Only pending deposits can be re-checked.' }, 409);
   const outcome = await runDepositCheck(env, id, { force: true, notify: true });
-  await recordAdminAudit(env, adminId, 'DEPOSIT_RECHECKED', 'deposit', id,
+  const referralTask = notifyPendingReferralBonuses(env, id).catch(() => undefined);
+  if (ctx) ctx.waitUntil(referralTask); else void referralTask;
+  await recordStaffAudit(env, actor, 'DEPOSIT_RECHECKED', 'deposit', id,
     { status: row.status, verificationStatus: row.verification_status },
     { verdict: outcome.verdict, reasonCodes: outcome.reasonCodes }).catch(() => undefined);
   return json({ ok: outcome.ok, outcome });
@@ -2220,6 +2747,9 @@ async function recheckDeposit(request: Request, env: Env, adminId: number, id: s
 
 async function handleWalletAndStaff(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response | null> {
   const url = new URL(request.url);
+  const mediaMatch = url.pathname.match(/^\/api\/media\/([A-Za-z0-9-]{8,64})$/);
+  if (mediaMatch && request.method === 'GET') return serveMediaAsset(env, mediaMatch[1]);
+  if (url.pathname === '/api/content' && request.method === 'GET') return publicContent(env, url);
   if (url.pathname === '/api/wallet/settings' && request.method === 'GET') return publicPaymentSettings(env);
   if (url.pathname.startsWith('/api/wallet/')) {
     const userId = await readSession(request, env.SESSION_SECRET);
@@ -2233,103 +2763,203 @@ async function handleWalletAndStaff(request: Request, env: Env, ctx?: ExecutionC
     const userId = await readSession(request, env.SESSION_SECRET);
     return userId ? claimAgentReferral(request, env, userId) : json({ error: 'Sign in before applying a promo code.' }, 401);
   }
+  if (url.pathname === '/api/referrals/me' && request.method === 'GET') {
+    const userId = await readSession(request, env.SESSION_SECRET);
+    if (!userId) return json({ error: 'Sign in to see your referral link.' }, 401);
+    if (!(await allowRateLimit(env, `referral:${userId}`, 'referral-dashboard', 60, 60))) return json({ error: 'Too many referral requests. Try again shortly.' }, 429);
+    return referralDashboard(env, userId);
+  }
   if (url.pathname === '/api/agent/dashboard' && request.method === 'GET') {
     const userId = await readSession(request, env.SESSION_SECRET);
     return userId ? agentDashboard(env, userId) : json({ error: 'Sign in with the agent Telegram account.' }, 401);
   }
-  if (url.pathname.startsWith('/api/admin/identity') || url.pathname.startsWith('/api/admin/wallet') || url.pathname.startsWith('/api/admin/agents') || url.pathname.startsWith('/api/admin/activation')) {
-    const adminId = await superAdmin(request, env);
-    if (adminId instanceof Response) return adminId;
-    if (url.pathname === '/api/admin/identity' && request.method === 'GET') return json({ isSuperAdmin: true });
-    if (url.pathname === '/api/admin/activation' && request.method === 'GET') return adminActivationStatus(env);
-    if (url.pathname === '/api/admin/activation' && request.method === 'POST') return recordActivationEvidence(request, env, adminId);
-    if (url.pathname === '/api/admin/wallet/settings' && request.method === 'GET') return adminPaymentSettings(env);
-    if (url.pathname === '/api/admin/wallet/settings' && request.method === 'PUT') return updateAdminPaymentSettings(request, env, adminId);
-    if (url.pathname === '/api/admin/wallet/summary' && request.method === 'GET') return adminWalletSummary(env);
-    if (url.pathname === '/api/admin/wallet/checker' && request.method === 'GET') return adminCheckerSettings(env);
-    if (url.pathname === '/api/admin/wallet/checker' && request.method === 'PUT') return updateAdminCheckerSettings(request, env, adminId);
-    if (url.pathname === '/api/admin/wallet/checker/test' && request.method === 'POST') return testAdminReceiptLink(request, env, adminId);
-    if (url.pathname === '/api/admin/wallet/deposits' && request.method === 'GET') return adminWalletList(env, adminId, 'deposits');
-    if (url.pathname === '/api/admin/wallet/withdrawals' && request.method === 'GET') return adminWalletList(env, adminId, 'withdrawals');
-    const recheck = url.pathname.match(/^\/api\/admin\/wallet\/deposits\/([A-Za-z0-9-]+)\/recheck$/);
-    if (recheck && request.method === 'POST') return recheckDeposit(request, env, adminId, recheck[1]);
-    const detail = url.pathname.match(/^\/api\/admin\/wallet\/(deposits|withdrawals)\/([A-Za-z0-9-]+)$/);
-    if (detail && request.method === 'GET') {
-      const mode = await walletMode(env);
-      if (!mode) return json({ error: 'Wallet requests are unavailable until required approvals are recorded.' }, 403);
-      const walletKind = mode === 'real' ? 'real' : 'demo';
-      const simulationOnly = mode === 'simulation' ? 1 : 0;
-      if (detail[1] === 'deposits') {
-        const row = await env.DB.prepare(`SELECT d.id, d.user_id, d.wallet_kind, d.simulation_only, d.provider, d.amount_santim, d.provider_reference, d.status, d.review_reason, d.created_at, d.reviewed_at,
-          d.verification_status, d.decided_by, d.decided_at, d.decision_note,
-          u.first_name, u.username, u.web_username, d.sender_phone_ciphertext, d.proof_method, d.confirmation_sms_ciphertext, d.review_flags FROM deposit_requests d JOIN users u ON u.id = d.user_id
-          WHERE d.id = ? AND d.wallet_kind = ? AND d.simulation_only = ?`).bind(detail[2], walletKind, simulationOnly).first<{
-            id: string; user_id: number; provider: PaymentProvider; amount_santim: number; provider_reference: string | null; status: string; review_reason: string | null; created_at: string; reviewed_at: string | null;
-            wallet_kind: string; simulation_only: number; verification_status: string; decided_by: string | null; decided_at: string | null; decision_note: string | null;
-            first_name: string; username: string | null; web_username: string | null; sender_phone_ciphertext: string | null; proof_method: 'receipt' | 'sms'; confirmation_sms_ciphertext: string | null; review_flags: string | null;
-          }>();
-        if (!row) return json({ error: 'Request not found.' }, 404);
-        const { sender_phone_ciphertext: senderPhoneCiphertext, confirmation_sms_ciphertext: confirmationSmsCiphertext, review_flags: reviewFlagsJson, ...safeRow } = row;
-        const blob = await env.DB.prepare('SELECT content_type, encrypted_blob FROM receipt_blobs WHERE deposit_request_id = ?').bind(row.id).first<{ content_type: 'image/png' | 'image/jpeg'; encrypted_blob: ArrayBuffer }>();
-        let senderPhone = ''; let receiptData = ''; let confirmationSms = '';
-        try { if (senderPhoneCiphertext) senderPhone = await decryptContact(senderPhoneCiphertext, env.SESSION_SECRET || ''); } catch { /* Leave protected data blank if it cannot be decrypted. */ }
-        try { if (confirmationSmsCiphertext) confirmationSms = await decryptContact(confirmationSmsCiphertext, env.SESSION_SECRET || ''); } catch { /* Leave protected data blank if it cannot be decrypted. */ }
-        try {
-          if (blob) {
-            const bytes = blob.encrypted_blob instanceof Uint8Array ? blob.encrypted_blob : new Uint8Array(blob.encrypted_blob);
-            const encrypted = new TextDecoder().decode(bytes);
-            receiptData = `data:${blob.content_type};base64,${await decryptContact(encrypted, env.SESSION_SECRET || '')}`;
-          }
-        } catch { /* Leave the receipt unavailable rather than exposing encrypted bytes. */ }
-        const verificationRow = await env.DB.prepare(`SELECT provider, receipt_url, fetched_at, http_status, parsed_json, checks_json,
-          verdict, reason_codes, attempts, raw_excerpt, created_at, updated_at FROM deposit_verifications WHERE deposit_id = ?`)
-          .bind(row.id).first<{
-            provider: string; receipt_url: string | null; fetched_at: string | null; http_status: number | null; parsed_json: string | null; checks_json: string | null;
-            verdict: string; reason_codes: string | null; attempts: number; raw_excerpt: string | null; created_at: string; updated_at: string;
-          }>().catch(() => null);
-        return json({
-          request: {
-            ...safeRow,
-            player: row.web_username || (row.username ? `@${row.username}` : row.first_name),
-            amount: row.amount_santim / 100,
-            senderPhone,
-            receiptData,
-            confirmationSms,
-            flags: reviewFlags(reviewFlagsJson),
-            simulationOnly: row.simulation_only === 1,
-            verification: verificationRow ? {
-              ...verificationRow,
-              parsed: safeJsonParse(verificationRow.parsed_json),
-              checks: safeJsonParse(verificationRow.checks_json) || [],
-              reasonCodes: reviewFlags(verificationRow.reason_codes),
-            } : null,
-          },
-        });
-      }
-      const row = await env.DB.prepare(`SELECT w.id, w.user_id, w.simulation_only, w.provider, w.amount_santim, w.status, w.review_reason, w.created_at, w.reviewed_at,
-        w.destination_phone_ciphertext, w.account_holder_ciphertext, COALESCE(wallet.balance_santim, 0) AS balance_santim,
-        u.first_name, u.username, u.web_username FROM withdrawal_requests w JOIN users u ON u.id = w.user_id
-        LEFT JOIN wallets wallet ON wallet.user_id = w.user_id AND wallet.wallet_kind = w.wallet_kind
-        WHERE w.id = ? AND w.wallet_kind = ? AND w.simulation_only = ?`).bind(detail[2], walletKind, simulationOnly).first<{
-          id: string; user_id: number; provider: PaymentProvider; amount_santim: number; status: string; review_reason: string | null; created_at: string; reviewed_at: string | null;
-          simulation_only: number; balance_santim: number; destination_phone_ciphertext: string | null; account_holder_ciphertext: string | null; first_name: string; username: string | null; web_username: string | null;
+  const isAdminArea = ['/api/admin/identity', '/api/admin/wallet', '/api/admin/agents', '/api/admin/activation', '/api/admin/staff', '/api/admin/activity', '/api/admin/referral-settings', '/api/admin/content', '/api/admin/media']
+    .some((prefix) => url.pathname === prefix || url.pathname.startsWith(`${prefix}/`));
+  if (!isAdminArea) return null;
+  const actorResult = await staffActor(request, env);
+  if (actorResult instanceof Response) return actorResult;
+  const actor = actorResult;
+  const forbidden = () => json({ error: 'You do not have permission for this action.' }, 403);
+
+  if (url.pathname === '/api/admin/identity' && request.method === 'GET') {
+    return json({
+      isSuperAdmin: actor.role === 'admin',
+      role: actor.role,
+      permissions: actor.permissions,
+      name: actor.name,
+      telegramId: actor.telegramId,
+    });
+  }
+
+  if (url.pathname === '/api/admin/content' && request.method === 'GET') return adminContentList(env, url, actor);
+  if (url.pathname === '/api/admin/content' && request.method === 'POST') return adminCreateContent(request, env, actor);
+  const contentItem = url.pathname.match(/^\/api\/admin\/content\/([A-Za-z0-9-]{8,64})$/);
+  if (contentItem && request.method === 'PATCH') return adminUpdateContent(request, env, actor, contentItem[1]);
+  if (contentItem && request.method === 'DELETE') return adminDeleteContent(request, env, actor, contentItem[1]);
+  if (url.pathname === '/api/admin/media' && request.method === 'POST') {
+    if (!(await allowRateLimit(env, `staff-media:${actor.userId}`, 'media-upload', 20, 60))) return json({ error: 'Too many image uploads. Wait a minute and try again.' }, 429);
+    return adminUploadMedia(request, env, actor);
+  }
+
+  if (url.pathname === '/api/admin/staff' && request.method === 'GET') {
+    if (!staffIsAdmin(actor)) return forbidden();
+    return adminStaffList(env);
+  }
+  if (url.pathname === '/api/admin/staff' && request.method === 'POST') return adminCreateStaff(request, env, actor);
+  const staffItem = url.pathname.match(/^\/api\/admin\/staff\/([A-Za-z0-9-]{4,64})$/);
+  if (staffItem && request.method === 'PATCH') return adminUpdateStaff(request, env, actor, staffItem[1]);
+  if (staffItem && request.method === 'DELETE') return adminDeleteStaff(request, env, actor, staffItem[1]);
+  if (url.pathname === '/api/admin/activity' && request.method === 'GET') {
+    if (!staffIsAdmin(actor)) return forbidden();
+    return adminActivityLog(env, url);
+  }
+  if (url.pathname === '/api/admin/referral-settings' && request.method === 'GET') {
+    if (!staffIsAdmin(actor)) return forbidden();
+    return adminReferralSettings(env);
+  }
+  if (url.pathname === '/api/admin/referral-settings' && request.method === 'PUT') return updateAdminReferralSettings(request, env, actor);
+
+  if (url.pathname === '/api/admin/activation' && request.method === 'GET') {
+    if (!staffIsAdmin(actor)) return forbidden();
+    return adminActivationStatus(env);
+  }
+  if (url.pathname === '/api/admin/activation' && request.method === 'POST') {
+    if (!staffIsAdmin(actor)) return forbidden();
+    return recordActivationEvidence(request, env, actor.userId);
+  }
+  if (url.pathname === '/api/admin/agents') {
+    if (!staffIsAdmin(actor)) return forbidden();
+    if (request.method === 'GET') return adminAgents(env);
+    if (request.method === 'POST') return createAdminAgent(request, env, actor.userId);
+  }
+  const agent = url.pathname.match(/^\/api\/admin\/agents\/([A-Za-z0-9-]+)$/);
+  if (agent) {
+    if (!staffIsAdmin(actor)) return forbidden();
+    if (request.method === 'PATCH') return changeAdminAgent(request, env, actor.userId, agent[1]);
+    if (request.method === 'DELETE') return changeAdminAgent(new Request(request, { method: 'PATCH', body: JSON.stringify({ status: 'revoked' }) }), env, actor.userId, agent[1]);
+  }
+
+  if (url.pathname === '/api/admin/wallet/settings' && request.method === 'GET') {
+    if (!staffIsAdmin(actor)) return forbidden();
+    return adminPaymentSettings(env);
+  }
+  if (url.pathname === '/api/admin/wallet/settings' && request.method === 'PUT') {
+    if (!staffIsAdmin(actor)) return forbidden();
+    return updateAdminPaymentSettings(request, env, actor.userId);
+  }
+  if (url.pathname === '/api/admin/wallet/checker' && request.method === 'GET') {
+    if (!staffIsAdmin(actor)) return forbidden();
+    return adminCheckerSettings(env);
+  }
+  if (url.pathname === '/api/admin/wallet/checker' && request.method === 'PUT') {
+    if (!staffIsAdmin(actor)) return forbidden();
+    return updateAdminCheckerSettings(request, env, actor.userId);
+  }
+  if (url.pathname === '/api/admin/wallet/checker/test' && request.method === 'POST') {
+    if (!staffIsAdmin(actor)) return forbidden();
+    return testAdminReceiptLink(request, env, actor.userId);
+  }
+  if (url.pathname === '/api/admin/wallet/summary' && request.method === 'GET') {
+    if (!staffHasPermission(actor, 'payments.review')) return forbidden();
+    return adminWalletSummary(env);
+  }
+  if (url.pathname === '/api/admin/wallet/deposits' && request.method === 'GET') {
+    if (!staffHasPermission(actor, 'payments.review')) return forbidden();
+    return adminWalletList(env, 'deposits', url);
+  }
+  if (url.pathname === '/api/admin/wallet/withdrawals' && request.method === 'GET') {
+    if (!staffIsAdmin(actor)) return forbidden();
+    return adminWalletList(env, 'withdrawals', url);
+  }
+  const recheck = url.pathname.match(/^\/api\/admin\/wallet\/deposits\/([A-Za-z0-9-]+)\/recheck$/);
+  if (recheck && request.method === 'POST') {
+    if (!staffHasPermission(actor, 'payments.review')) return forbidden();
+    return recheckDeposit(request, env, actor, recheck[1], ctx);
+  }
+  const detail = url.pathname.match(/^\/api\/admin\/wallet\/(deposits|withdrawals)\/([A-Za-z0-9-]+)$/);
+  if (detail && request.method === 'GET') {
+    if (detail[1] === 'withdrawals' ? !staffIsAdmin(actor) : !staffHasPermission(actor, 'payments.review')) return forbidden();
+    const mode = await walletMode(env);
+    if (!mode) return json({ error: 'Wallet requests are unavailable until required approvals are recorded.' }, 403);
+    const walletKind = mode === 'real' ? 'real' : 'demo';
+    const simulationOnly = mode === 'simulation' ? 1 : 0;
+    if (detail[1] === 'deposits') {
+      const row = await env.DB.prepare(`SELECT d.id, d.user_id, d.wallet_kind, d.simulation_only, d.provider, d.amount_santim, d.provider_reference, d.status, d.review_reason, d.created_at, d.reviewed_at,
+        d.verification_status, d.decided_by, d.decided_at, d.decision_note,
+        u.telegram_id, u.first_name, u.username, u.web_username, d.sender_phone_ciphertext, d.proof_method, d.confirmation_sms_ciphertext, d.review_flags,
+        rv.first_name AS reviewer_first_name, rv.username AS reviewer_username, rv.web_username AS reviewer_web_username
+        FROM deposit_requests d JOIN users u ON u.id = d.user_id
+        LEFT JOIN users rv ON CAST(rv.id AS TEXT) = d.reviewed_by
+        WHERE d.id = ? AND d.wallet_kind = ? AND d.simulation_only = ?`).bind(detail[2], walletKind, simulationOnly).first<{
+          id: string; user_id: number; provider: PaymentProvider; amount_santim: number; provider_reference: string | null; status: string; review_reason: string | null; created_at: string; reviewed_at: string | null;
+          wallet_kind: string; simulation_only: number; verification_status: string; decided_by: string | null; decided_at: string | null; decision_note: string | null;
+          telegram_id: number; first_name: string; username: string | null; web_username: string | null; sender_phone_ciphertext: string | null; proof_method: 'receipt' | 'sms'; confirmation_sms_ciphertext: string | null; review_flags: string | null;
+          reviewer_first_name: string | null; reviewer_username: string | null; reviewer_web_username: string | null;
         }>();
       if (!row) return json({ error: 'Request not found.' }, 404);
-      const { destination_phone_ciphertext: destinationPhoneCiphertext, account_holder_ciphertext: accountHolderCiphertext, ...safeRow } = row;
-      let destinationPhone = ''; let accountHolderName = '';
-      try { if (destinationPhoneCiphertext) destinationPhone = await decryptContact(destinationPhoneCiphertext, env.SESSION_SECRET || ''); } catch { /* Leave protected data blank if it cannot be decrypted. */ }
-      try { if (accountHolderCiphertext) accountHolderName = await decryptContact(accountHolderCiphertext, env.SESSION_SECRET || ''); } catch { /* Leave protected data blank if it cannot be decrypted. */ }
-      return json({ request: { ...safeRow, player: row.web_username || (row.username ? `@${row.username}` : row.first_name), amount: row.amount_santim / 100, balance: row.balance_santim / 100, destinationPhone, accountHolderName, simulationOnly: row.simulation_only === 1 } });
+      const { sender_phone_ciphertext: senderPhoneCiphertext, confirmation_sms_ciphertext: confirmationSmsCiphertext, review_flags: reviewFlagsJson, reviewer_first_name: reviewerFirstName, reviewer_username: reviewerUsername, reviewer_web_username: reviewerWebUsername, ...safeRow } = row;
+      const blob = await env.DB.prepare('SELECT content_type, encrypted_blob FROM receipt_blobs WHERE deposit_request_id = ?').bind(row.id).first<{ content_type: 'image/png' | 'image/jpeg'; encrypted_blob: ArrayBuffer }>();
+      let senderPhone = ''; let receiptData = ''; let confirmationSms = '';
+      try { if (senderPhoneCiphertext) senderPhone = await decryptContact(senderPhoneCiphertext, env.SESSION_SECRET || ''); } catch { /* Leave protected data blank if it cannot be decrypted. */ }
+      try { if (confirmationSmsCiphertext) confirmationSms = await decryptContact(confirmationSmsCiphertext, env.SESSION_SECRET || ''); } catch { /* Leave protected data blank if it cannot be decrypted. */ }
+      try {
+        if (blob) {
+          const bytes = blob.encrypted_blob instanceof Uint8Array ? blob.encrypted_blob : new Uint8Array(blob.encrypted_blob);
+          const encrypted = new TextDecoder().decode(bytes);
+          receiptData = `data:${blob.content_type};base64,${await decryptContact(encrypted, env.SESSION_SECRET || '')}`;
+        }
+      } catch { /* Leave the receipt unavailable rather than exposing encrypted bytes. */ }
+      const verificationRow = await env.DB.prepare(`SELECT provider, receipt_url, fetched_at, http_status, parsed_json, checks_json,
+        verdict, reason_codes, attempts, raw_excerpt, created_at, updated_at FROM deposit_verifications WHERE deposit_id = ?`)
+        .bind(row.id).first<{
+          provider: string; receipt_url: string | null; fetched_at: string | null; http_status: number | null; parsed_json: string | null; checks_json: string | null;
+          verdict: string; reason_codes: string | null; attempts: number; raw_excerpt: string | null; created_at: string; updated_at: string;
+        }>().catch(() => null);
+      return json({
+        request: {
+          ...safeRow,
+          player: row.web_username || (row.username ? `@${row.username}` : row.first_name),
+          amount: row.amount_santim / 100,
+          senderPhone,
+          receiptData,
+          confirmationSms,
+          flags: reviewFlags(reviewFlagsJson),
+          reviewerName: reviewerWebUsername || (reviewerUsername ? `@${reviewerUsername}` : reviewerFirstName || null),
+          simulationOnly: row.simulation_only === 1,
+          verification: verificationRow ? {
+            ...verificationRow,
+            parsed: safeJsonParse(verificationRow.parsed_json),
+            checks: safeJsonParse(verificationRow.checks_json) || [],
+            reasonCodes: reviewFlags(verificationRow.reason_codes),
+          } : null,
+        },
+      });
     }
-    const review = url.pathname.match(/^\/api\/admin\/wallet\/(deposits|withdrawals)\/([A-Za-z0-9-]+)$/);
-    if (review && request.method === 'PATCH') return reviewWalletRequest(request, env, adminId, review[1] as 'deposits' | 'withdrawals', review[2], ctx);
-    if (url.pathname === '/api/admin/agents' && request.method === 'GET') return adminAgents(env);
-    if (url.pathname === '/api/admin/agents' && request.method === 'POST') return createAdminAgent(request, env, adminId);
-    const agent = url.pathname.match(/^\/api\/admin\/agents\/([A-Za-z0-9-]+)$/);
-    if (agent && request.method === 'PATCH') return changeAdminAgent(request, env, adminId, agent[1]);
-    if (agent && request.method === 'DELETE') return changeAdminAgent(new Request(request, { method: 'PATCH', body: JSON.stringify({ status: 'revoked' }) }), env, adminId, agent[1]);
-    if (url.pathname.startsWith('/api/admin/wallet') || url.pathname.startsWith('/api/admin/agents')) return json({ error: 'Admin wallet route not found.' }, 404);
+    const row = await env.DB.prepare(`SELECT w.id, w.user_id, w.simulation_only, w.provider, w.amount_santim, w.status, w.review_reason, w.created_at, w.reviewed_at,
+      w.destination_phone_ciphertext, w.account_holder_ciphertext, COALESCE(wallet.balance_santim, 0) AS balance_santim,
+      u.telegram_id, u.first_name, u.username, u.web_username,
+      rv.first_name AS reviewer_first_name, rv.username AS reviewer_username, rv.web_username AS reviewer_web_username
+      FROM withdrawal_requests w JOIN users u ON u.id = w.user_id
+      LEFT JOIN users rv ON CAST(rv.id AS TEXT) = w.reviewed_by
+      LEFT JOIN wallets wallet ON wallet.user_id = w.user_id AND wallet.wallet_kind = w.wallet_kind
+      WHERE w.id = ? AND w.wallet_kind = ? AND w.simulation_only = ?`).bind(detail[2], walletKind, simulationOnly).first<{
+        id: string; user_id: number; provider: PaymentProvider; amount_santim: number; status: string; review_reason: string | null; created_at: string; reviewed_at: string | null;
+        simulation_only: number; balance_santim: number; telegram_id: number; destination_phone_ciphertext: string | null; account_holder_ciphertext: string | null; first_name: string; username: string | null; web_username: string | null;
+        reviewer_first_name: string | null; reviewer_username: string | null; reviewer_web_username: string | null;
+      }>();
+    if (!row) return json({ error: 'Request not found.' }, 404);
+    const { destination_phone_ciphertext: destinationPhoneCiphertext, account_holder_ciphertext: accountHolderCiphertext, reviewer_first_name: reviewerFirstName, reviewer_username: reviewerUsername, reviewer_web_username: reviewerWebUsername, ...safeRow } = row;
+    let destinationPhone = ''; let accountHolderName = '';
+    try { if (destinationPhoneCiphertext) destinationPhone = await decryptContact(destinationPhoneCiphertext, env.SESSION_SECRET || ''); } catch { /* Leave protected data blank if it cannot be decrypted. */ }
+    try { if (accountHolderCiphertext) accountHolderName = await decryptContact(accountHolderCiphertext, env.SESSION_SECRET || ''); } catch { /* Leave protected data blank if it cannot be decrypted. */ }
+    return json({ request: { ...safeRow, player: row.web_username || (row.username ? `@${row.username}` : row.first_name), amount: row.amount_santim / 100, balance: row.balance_santim / 100, destinationPhone, accountHolderName,
+      reviewerName: reviewerWebUsername || (reviewerUsername ? `@${reviewerUsername}` : reviewerFirstName || null), simulationOnly: row.simulation_only === 1 } });
   }
+  if (detail && request.method === 'PATCH') {
+    if (detail[1] === 'withdrawals' ? !staffIsAdmin(actor) : !staffHasPermission(actor, 'payments.review')) return forbidden();
+    return reviewWalletRequest(request, env, actor, detail[1] as 'deposits' | 'withdrawals', detail[2], ctx);
+  }
+  if (url.pathname.startsWith('/api/admin/')) return json({ error: 'Admin route not found.' }, 404);
   return null;
 }
 
@@ -2396,6 +3026,10 @@ async function handleRequest(request: Request, env: Env, ctx?: ExecutionContext)
     const marketRequest = new Request(`https://market/connect?gameId=${encodeURIComponent(gameId)}`, { method: 'GET', headers });
     return publicMarketplace(env).fetch(marketRequest);
   }
+  if (url.pathname === '/ws/public-rooms/counts' && request.method === 'GET') {
+    if (!sameOrigin(request)) return json({ error: 'Origin rejected' }, 403);
+    return publicMarketplace(env).fetch(new Request('https://market/connect-counts', { method: 'GET', headers: request.headers }));
+  }
   if (url.pathname === '/telegram/webhook' && request.method === 'POST') return handleTelegramWebhook(request, env, ctx);
   if (url.pathname === '/telegram/setup' && request.method === 'POST') {
     if (!sameOrigin(request)) return json({ error: 'Origin rejected' }, 403);
@@ -2415,7 +3049,10 @@ export default {
     ctx.waitUntil(env.DB.prepare("DELETE FROM sessions WHERE expires_at < CURRENT_TIMESTAMP").run().then(() => undefined).catch(() => undefined));
     ctx.waitUntil(env.DB.prepare("DELETE FROM auth_sessions WHERE expires_at < CURRENT_TIMESTAMP OR (revoked_at IS NOT NULL AND revoked_at < datetime('now', '-7 days'))").run().then(() => undefined).catch(() => undefined));
     ctx.waitUntil(publicMarketplace(env).fetch('https://market/reconcile', { method: 'POST' }).then(() => undefined).catch(() => undefined));
-    ctx.waitUntil(runPendingDepositChecks(env).then(() => undefined).catch(() => undefined));
+    ctx.waitUntil(runPendingDepositChecks(env)
+      .then(() => notifyPendingReferralBonuses(env))
+      .then(() => undefined)
+      .catch(() => undefined));
   },
 };
 
@@ -2696,6 +3333,7 @@ export class GameRoom {
     if (room.players.every((player) => player.online)) room.reconnectDeadline = undefined;
     if (room.status === 'active' && room.gameId === 'ludo' && !room.turnDeadline && !room.terminal) this.startTurnClock(room);
     await this.state.storage.put('room', room);
+    if (room.publicRoomId) await this.notifyMarketPresence(userId, true);
     if (room.status === 'active' && room.gameId === 'ludo' && room.turnDeadline && room.turnDeadline <= Date.now() && !room.terminal) {
       if (!(await this.autoPlayLudoTimeout(room))) this.broadcast(room);
     } else {
@@ -2716,8 +3354,18 @@ export class GameRoom {
     if (room.players.every((entry) => entry.online)) room.reconnectDeadline = undefined;
     else if (room.status === 'active') room.reconnectDeadline ??= Date.now() + RECONNECT_GRACE_MS;
     await this.state.storage.put('room', room);
+    if (room.publicRoomId) await this.notifyMarketPresence(attachment.userId, stillConnected);
     await this.scheduleRoomAlarm(room);
     this.broadcast(room);
+  }
+
+  private async notifyMarketPresence(userId: number, connected: boolean): Promise<void> {
+    const market = this.env.MATCHMAKER.get(this.env.MATCHMAKER.idFromName('public-room-marketplace'));
+    await market.fetch('https://market/presence', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ userId, connected }),
+    }).catch(() => undefined);
   }
 
   private async recordMove(room: StoredRoom, userId: number, action: unknown, winner: number | 'draw' | null): Promise<void> {
