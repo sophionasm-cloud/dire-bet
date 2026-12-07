@@ -229,6 +229,7 @@
   "marketLowBalance": "በኪስ ቦርሳዎ ያለው ቀሪ ለዚህ መግቢያ አይበቃም። ያነሰ መጠን ወይም ነፃ ይምረጡ።",
   "ludoCaptureNotice": "ጥሩ መያዝ! የተቃዋሚው ድንጋይ ወደ መነሻው ይመለሳል።",
   "ludoHomeNotice": "ድንጋይ ወደ ቤት ደረሰ!",
+  "ludoAutoPlayNotice": "ጊዜው አልቋል — ራስ-ሰር እንቅስቃሴ ተጫውቷል።",
   "marketMode": "የጨዋታ ሁኔታ",
   "marketPerPlayer": "ለእያንዳንዱ ተጫዋች መግቢያ",
   "marketEstimatedPool": "ሲሞላ ጠቅላላ ክሬዲት",

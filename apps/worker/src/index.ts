@@ -1,6 +1,6 @@
 import { PUBLIC_GAMES, TelegramAuthRequestSchema, parseTransactionSms, type GameId } from '@dire-bet/shared';
 import { applyXO, initXO, type Mark, type XOState } from '@dire-bet/engines/xo';
-import { initLudo, legalLudoActions, moveLudo, rollLudo, type LudoState } from '@dire-bet/engines/ludo';
+import { bestLudoToken, initLudo, moveLudo, rollLudo, type LudoState } from '@dire-bet/engines/ludo';
 import { applyCheckerMove, newCheckersGame, type CheckersState } from '@dire-bet/engines/checkers';
 import { applyPokerAction, initTexasHoldem, viewPoker, type PokerAction, type PokerState } from '@dire-bet/engines/poker';
 import { Matchmaker } from './public-marketplace';
@@ -48,14 +48,14 @@ const MAX_WEBHOOK_BYTES = 64 * 1024;
 const ROOM_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 const ROOM_TTL_MS = 15 * 60 * 1000;
 const RECONNECT_GRACE_MS = 60 * 1000;
-const LUDO_TURN_MS = 30 * 1000;
+const LUDO_TURN_MS = 15 * 1000;
 
 type RoomGame = 'xo' | 'ludo' | 'checkers' | 'poker';
 type RoomState = XOState | LudoState | CheckersState | PokerState;
 type RoomPlayer = { id: number; name: string; mark: Mark | null; online: boolean };
 type RoomTerminal = { winner: number | 'draw'; reason: 'resign' | 'draw' | 'timeout' };
 type BotProfile = { id: number; name: string; skill: number; delayMinMs: number; delayMaxMs: number };
-type StoredRoom = { code: string; gameId: RoomGame; hostId: number; status: 'waiting' | 'active' | 'finished' | 'cancelled'; players: RoomPlayer[]; game: RoomState; matchId: string | null; sequence: number; expiresAt: number; publicRoomId?: string; publicRoomOptions?: Record<string, unknown>; entryCredits?: number; terminal?: RoomTerminal; drawOfferBy?: number; turnDeadline?: number; timeoutRecorded?: boolean; reconnectDeadline?: number; isPractice?: boolean; botId?: number; botProfile?: BotProfile; botTurnAt?: number };
+type StoredRoom = { code: string; gameId: RoomGame; hostId: number; status: 'waiting' | 'active' | 'finished' | 'cancelled'; players: RoomPlayer[]; game: RoomState; matchId: string | null; sequence: number; expiresAt: number; publicRoomId?: string; publicRoomOptions?: Record<string, unknown>; entryCredits?: number; terminal?: RoomTerminal; drawOfferBy?: number; turnDeadline?: number; timeoutRecorded?: boolean; reconnectDeadline?: number; isPractice?: boolean; botId?: number; botProfile?: BotProfile; botTurnAt?: number; autoPlayed?: { seat: number; dice: number | null; token: number | null } };
 type RoomTicket = { userId: number; displayName: string; code: string; expiresAt: number };
 
 const securityHeaders = {
@@ -157,13 +157,13 @@ function secureInt(minimum: number, maximum: number): number {
   return minimum + Math.floor(secureRandom() * (maximum - minimum + 1));
 }
 
-function createGame(gameId: RoomGame, publicRoomOptions?: Record<string, unknown>): RoomState {
+function createGame(gameId: RoomGame, publicRoomOptions?: Record<string, unknown>, firstPlayer?: 0 | 1): RoomState {
   if (gameId === 'xo') return initXO();
   if (gameId === 'ludo') {
     const target = publicRoomOptions?.crownTarget;
-    return initLudo(0, target === 1 || target === 2 || target === 4 ? target : 4);
+    return initLudo(firstPlayer ?? 0, target === 1 || target === 2 || target === 4 ? target : 4);
   }
-  if (gameId === 'checkers') return newCheckersGame(1);
+  if (gameId === 'checkers') return newCheckersGame(firstPlayer);
   return initTexasHoldem(secureRandom, [1000, 1000]);
 }
 
@@ -3143,8 +3143,7 @@ export class GameRoom {
     const isResign = input.type === 'resign' || input.type === 'forfeit';
     const control = isResign || input.type === 'draw-offer' || input.type === 'draw-accept' || input.type === 'draw-decline';
     if (!control && gameTurn(room) !== playerIndex) return this.sendError(socket, 'Please wait for your turn.');
-    const turnBefore = gameTurn(room);
-    const previous = { game: room.game, status: room.status, terminal: room.terminal, drawOfferBy: room.drawOfferBy, turnDeadline: room.turnDeadline, timeoutRecorded: room.timeoutRecorded };
+    const previous = { game: room.game, status: room.status, terminal: room.terminal, drawOfferBy: room.drawOfferBy, turnDeadline: room.turnDeadline, timeoutRecorded: room.timeoutRecorded, autoPlayed: room.autoPlayed };
     try {
       if (control) {
         if (isResign) {
@@ -3178,11 +3177,13 @@ export class GameRoom {
       }
     } catch { return this.sendError(socket, 'That move is not allowed.'); }
     room.sequence++;
+    room.autoPlayed = undefined;
     const completion = gameComplete(room);
     if (completion.done) room.status = 'finished';
     if (room.status === 'finished') {
       room.turnDeadline = undefined;
-    } else if (room.gameId === 'ludo' && (gameTurn(room) !== turnBefore || !room.turnDeadline)) {
+    } else if (room.gameId === 'ludo') {
+      // Reset after every accepted action so a chained extra roll gets a full clock.
       this.startTurnClock(room);
     }
     try {
@@ -3196,6 +3197,7 @@ export class GameRoom {
       room.drawOfferBy = previous.drawOfferBy;
       room.turnDeadline = previous.turnDeadline;
       room.timeoutRecorded = previous.timeoutRecorded;
+      room.autoPlayed = previous.autoPlayed;
       return this.sendError(socket, 'Move could not be saved. Please try again.');
     }
     await this.scheduleRoomAlarm(room);
@@ -3274,22 +3276,19 @@ export class GameRoom {
     if (room.botTurnAt && room.botTurnAt > Date.now()) { await this.scheduleRoomAlarm(room); return false; }
     const action = choosePracticeAction(room.gameId as 'ludo' | 'checkers' | 'xo', room.game, seat as 0 | 1, room.botProfile?.skill ?? 40);
     if (!action) { room.botTurnAt = undefined; await this.state.storage.put('room', room); return false; }
-    const turnBefore = gameTurn(room);
-    const previous = { game: room.game, status: room.status, terminal: room.terminal, turnDeadline: room.turnDeadline, timeoutRecorded: room.timeoutRecorded, sequence: room.sequence, botTurnAt: room.botTurnAt };
+    const previous = { game: room.game, status: room.status, terminal: room.terminal, turnDeadline: room.turnDeadline, timeoutRecorded: room.timeoutRecorded, sequence: room.sequence, botTurnAt: room.botTurnAt, autoPlayed: room.autoPlayed };
     try {
       room.game = this.applyBotAction(room, action);
       room.botTurnAt = undefined;
       room.sequence++;
+      room.autoPlayed = undefined;
       const completion = gameComplete(room);
       if (completion.done) room.status = 'finished';
       if (room.status === 'finished') {
         room.turnDeadline = undefined;
         room.reconnectDeadline = undefined;
-      } else if (room.gameId === 'ludo' && (gameTurn(room) !== turnBefore || !room.turnDeadline)) {
+      } else if (room.gameId === 'ludo') {
         this.startTurnClock(room);
-      } else if (room.gameId === 'ludo' && room.turnDeadline) {
-        room.turnDeadline = Date.now() + LUDO_TURN_MS;
-        room.timeoutRecorded = undefined;
       }
       await this.recordMove(room, room.botId, { type: 'bot-move', action }, completion.winner);
       await this.state.storage.put('room', room);
@@ -3305,6 +3304,7 @@ export class GameRoom {
       room.timeoutRecorded = previous.timeoutRecorded;
       room.sequence = previous.sequence;
       room.botTurnAt = previous.botTurnAt;
+      room.autoPlayed = previous.autoPlayed;
       await this.state.storage.setAlarm(Date.now() + 5_000);
       return false;
     }
@@ -3355,20 +3355,21 @@ export class GameRoom {
     if (!room.turnDeadline || room.turnDeadline > Date.now()) return false;
     const seat = gameTurn(room);
     if (seat === null) return false;
-    const previous = { game: room.game, status: room.status, terminal: room.terminal, timeoutRecorded: room.timeoutRecorded, turnDeadline: room.turnDeadline, sequence: room.sequence };
+    const previous = { game: room.game, status: room.status, terminal: room.terminal, timeoutRecorded: room.timeoutRecorded, turnDeadline: room.turnDeadline, sequence: room.sequence, autoPlayed: room.autoPlayed };
     const game = room.game as LudoState;
     const dice = game.dice === null ? secureInt(1, 6) : null;
     const rolled = dice === null ? game : rollLudo(game, dice);
-    const token = legalLudoActions(rolled)[0];
-    room.game = token === undefined ? rolled : moveLudo(rolled, token);
+    const token = bestLudoToken(rolled);
+    room.game = token === null ? rolled : moveLudo(rolled, token);
     room.sequence++;
     room.timeoutRecorded = true;
+    room.autoPlayed = { seat, dice, token };
     const completion = gameComplete(room);
     if (completion.done) room.status = 'finished';
     if (room.status === 'finished') room.turnDeadline = undefined;
     else this.startTurnClock(room);
     try {
-      await this.recordMove(room, room.players[seat]?.id ?? 0, { type: 'auto-turn', ...(dice === null ? {} : { dice }), ...(token === undefined ? {} : { token }) }, completion.winner);
+      await this.recordMove(room, room.players[seat]?.id ?? 0, { type: 'auto-turn', ...(dice === null ? {} : { dice }), ...(token === null ? {} : { token }) }, completion.winner);
       await this.state.storage.put('room', room);
     } catch {
       room.game = previous.game;
@@ -3377,6 +3378,7 @@ export class GameRoom {
       room.timeoutRecorded = previous.timeoutRecorded;
       room.turnDeadline = previous.turnDeadline;
       room.sequence = previous.sequence;
+      room.autoPlayed = previous.autoPlayed;
       await this.state.storage.setAlarm(Date.now() + 5_000);
       return false;
     }
@@ -3399,8 +3401,9 @@ export class GameRoom {
     const hostMark: Mark = room.isPractice ? 'O' : secureInt(0, 1) ? 'X' : 'O';
     room.players[0].mark = room.gameId === 'xo' ? hostMark : null;
     room.players.push({ id: userId, name: (input.displayName as string).slice(0, 32), mark: room.gameId === 'xo' ? (hostMark === 'X' ? 'O' : 'X') : null, online: false });
-    room.game = room.gameId === 'xo' ? initXO(room.players.find((player) => player.mark === 'X')?.mark || 'X') : createGame(room.gameId, room.publicRoomOptions);
-    if (room.isPractice && room.gameId === 'checkers') room.game = { ...(room.game as CheckersState), turn: 0 };
+    // Coin toss at match start instead of always giving the host (or practice bot) seat 0 the first turn.
+    const firstPlayer = secureInt(0, 1) as 0 | 1;
+    room.game = room.gameId === 'xo' ? initXO(room.players.find((player) => player.mark === 'X')?.mark || 'X') : createGame(room.gameId, room.publicRoomOptions, firstPlayer);
     if (room.isPractice) room.players[0].online = true;
     room.status = 'active';
     room.matchId = `${room.gameId}-${room.code}`;
@@ -3409,6 +3412,7 @@ export class GameRoom {
     room.drawOfferBy = undefined;
     room.turnDeadline = undefined;
     room.timeoutRecorded = undefined;
+    room.autoPlayed = undefined;
     room.reconnectDeadline = room.players.some((player) => !player.online) ? Date.now() + RECONNECT_GRACE_MS : undefined;
     if (room.gameId === 'ludo') this.startTurnClock(room);
     await this.env.DB.batch([
@@ -3504,6 +3508,7 @@ export class GameRoom {
       if (room.gameId === 'poker' && seat >= 0) game = viewPoker(room.game as PokerState, seat as 0 | 1);
       try { socket.send(JSON.stringify({ type: 'state', code: room.code, gameId: room.gameId, status: room.status, players: room.players, game, you: room.players[seat]?.mark || null, seat, matchId: room.matchId, terminal: room.terminal || null, drawOfferBy: room.drawOfferBy ?? null,
         turnDeadline: room.status === 'active' && room.gameId === 'ludo' ? room.turnDeadline ?? null : null, serverTime: Date.now(),
+        sequence: room.sequence, autoPlayed: room.autoPlayed ?? null,
         isPractice: room.isPractice === true, botId: room.botId ?? null,
         ...(room.publicRoomId ? { publicRoom: { id: room.publicRoomId, entryCredits: room.entryCredits || 0, options: room.publicRoomOptions || {} } } : {}) })); }
       catch { socket.close(1011, 'Unable to send room update'); }

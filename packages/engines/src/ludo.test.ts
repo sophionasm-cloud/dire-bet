@@ -8,7 +8,9 @@ describe('Ludo rules', () => {
     expect(failed.dice).toBeNull();
     expect(failed.lastDice).toBe(4);
     expect(failed.rollVersion).toBe(1);
+    expect(failed.lastRoller).toBe(0);
     const six = rollLudo(initLudo(), 6);
+    expect(six.lastRoller).toBe(0);
     expect(legalLudoActions(six)).toEqual([0, 1, 2, 3]);
     const moved = moveLudo(six, 0);
     expect(moved.tokens[0][0]).toBe(0);
@@ -25,6 +27,18 @@ describe('Ludo rules', () => {
     expect(third.consecutiveSixes).toBe(0);
     expect(third.lastEvent).toBe('triple-six');
     expect(third.lastDice).toBe(6);
+    expect(third.lastRoller).toBe(0);
+  });
+
+  it('attributes every roll to the player who rolled it, whichever seat starts', () => {
+    expect(initLudo(1).lastRoller).toBeNull();
+    expect(rollLudo(initLudo(1), 3).lastRoller).toBe(1);
+    const first = rollLudo(initLudo(1), 6);
+    const second = rollLudo(moveLudo(first, 0), 6);
+    const third = rollLudo(moveLudo(second, 1), 6);
+    expect(third.lastEvent).toBe('triple-six');
+    expect(third.lastRoller).toBe(1);
+    expect(third.turn).toBe(0);
   });
 
   it('captures an opponent off a non-safe track cell and grants an extra turn', () => {

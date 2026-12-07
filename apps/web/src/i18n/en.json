@@ -229,6 +229,7 @@
   "marketLowBalance": "Your available wallet balance is too low. Choose a lower amount or FREE.",
   "ludoCaptureNotice": "Nice capture! Their token returns to base.",
   "ludoHomeNotice": "A token reached home!",
+  "ludoAutoPlayNotice": "Time ran out — an automatic move was played.",
   "marketMode": "Mode",
   "marketPerPlayer": "Entry per player",
   "marketEstimatedPool": "Pool at full",

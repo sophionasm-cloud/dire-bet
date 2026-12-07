@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 export function useLudoTurnClock(resetKey: string, turnDeadline: number | null = null, serverTime: number | null = null, active = true): number {
-  const [seconds, setSeconds] = useState(30);
+  const [seconds, setSeconds] = useState(15);
   useEffect(() => {
     if (!active) return;
-    const remaining = turnDeadline && serverTime ? Math.max(0, turnDeadline - serverTime) : 30_000;
+    const remaining = turnDeadline && serverTime ? Math.max(0, turnDeadline - serverTime) : 15_000;
     const end = Date.now() + remaining;
     const tick = () => setSeconds(Math.max(0, Math.ceil((end - Date.now()) / 1000)));
     tick();
@@ -28,19 +28,20 @@ export function LudoDie({ value, rollVersion, color, canRoll, onRoll, rollLabel,
   rollVersion: number;
   color: 'red' | 'yellow' | 'green' | 'blue';
   canRoll: boolean;
-  onRoll: () => void;
+  onRoll: () => boolean | void;
   rollLabel: string;
   statusLabel?: string;
   rightSlot?: ReactNode;
   reducedMotion?: boolean;
 }) {
   const [rolling, setRolling] = useState(false);
+  const [waiting, setWaiting] = useState(false);
   const previousRoll = useRef(rollVersion);
-  const localRollAt = useRef(0);
   const timer = useRef<number | undefined>(undefined);
 
   const startRolling = () => {
     window.clearTimeout(timer.current);
+    setWaiting(false);
     setRolling(true);
     timer.current = window.setTimeout(() => setRolling(false), reducedMotion ? 80 : 920);
   };
@@ -48,17 +49,24 @@ export function LudoDie({ value, rollVersion, color, canRoll, onRoll, rollLabel,
   useEffect(() => {
     if (rollVersion === previousRoll.current) return;
     previousRoll.current = rollVersion;
-    if (Date.now() - localRollAt.current < 450) return;
     startRolling();
   }, [rollVersion]);
 
+  // A rejected or lost request must not leave the dice stuck forever.
+  useEffect(() => {
+    if (!waiting) return;
+    const id = window.setTimeout(() => setWaiting(false), 5000);
+    return () => window.clearTimeout(id);
+  }, [waiting]);
+
+  useEffect(() => { if (!canRoll) setWaiting(false); }, [canRoll]);
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
   const handleRollClick = () => {
-    if (!canRoll || rolling) return;
-    localRollAt.current = Date.now();
-    startRolling();
-    onRoll();
+    if (!canRoll || rolling || waiting) return;
+    // The cube only spins once the server confirms the roll (rollVersion changes).
+    setWaiting(true);
+    if (onRoll() === false) setWaiting(false);
   };
 
   return (
@@ -96,15 +104,15 @@ export function LudoDie({ value, rollVersion, color, canRoll, onRoll, rollLabel,
 
       <div className="ludo-bottom-action">
         {canRoll ? (
-          <button className="ludo-roll-button" disabled={rolling} onClick={handleRollClick}>
+          <button className="ludo-roll-button" disabled={rolling || waiting} onClick={handleRollClick}>
             <span>⚄</span>
-            {rolling ? '…' : rollLabel}
+            {rolling || waiting ? '…' : rollLabel}
           </button>
         ) : rightSlot ? (
           rightSlot
         ) : (
           <div className="ludo-status-pill" role="status">
-            {rolling ? 'Rolling...' : statusLabel || (value !== null ? `Rolled ${value}` : 'Waiting...')}
+            {rolling || waiting ? 'Rolling...' : statusLabel || (value !== null ? `Rolled ${value}` : 'Waiting...')}
           </div>
         )}
       </div>

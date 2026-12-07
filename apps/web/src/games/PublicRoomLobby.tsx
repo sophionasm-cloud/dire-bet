@@ -737,7 +737,6 @@ function WaitingRoom({
           <small>Held bet is returned to your wallet balance immediately upon cancel or timeout.</small>
         </div>
         <div className="baron-trust-marks">
-          <span>🛡️ Provably Fair</span>
           <span>⚡ Real-Time P2P Match</span>
         </div>
       </footer>

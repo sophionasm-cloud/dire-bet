@@ -19,7 +19,7 @@ type Props = { t: Translator; token: string | null };
 type RoomPlayer = { id: number; name: string; mark: 'X' | 'O' | null; online: boolean };
 type PokerPublic = ReturnType<typeof viewPoker>;
 type RoomGame = XOState | LudoState | CheckersState | PokerPublic;
-type RoomSnapshot = { type: 'state'; code: string; gameId: GameId; status: 'waiting'|'active'|'finished'|'cancelled'; players: RoomPlayer[]; game: RoomGame; you: 'X'|'O'|null; seat: number; matchId?: string | null; terminal?: { winner: number | 'draw'; reason: 'resign' | 'draw' | 'timeout' } | null; drawOfferBy?: number | null; turnDeadline?: number | null; serverTime?: number; isPractice?: boolean; botId?: number | null; publicRoom?: { id: string; entryCredits: number; payoutCredits?: number; options: Record<string, unknown> } };
+type RoomSnapshot = { type: 'state'; code: string; gameId: GameId; status: 'waiting'|'active'|'finished'|'cancelled'; players: RoomPlayer[]; game: RoomGame; you: 'X'|'O'|null; seat: number; matchId?: string | null; terminal?: { winner: number | 'draw'; reason: 'resign' | 'draw' | 'timeout' } | null; drawOfferBy?: number | null; turnDeadline?: number | null; serverTime?: number; sequence?: number; autoPlayed?: { seat: number; dice: number | null; token: number | null } | null; isPractice?: boolean; botId?: number | null; publicRoom?: { id: string; entryCredits: number; payoutCredits?: number; options: Record<string, unknown> } };
 type ApiResult = { code?: string; ticket?: string; gameId?: GameId; error?: string };
 
 export function OnlineMatches({ t, token, onRoom, onJoiningChange, onNotice }: Props & { onRoom: (room: RoomConfig) => void; onJoiningChange: (joining: boolean) => void; onNotice: (message: string) => void }) {
@@ -68,11 +68,14 @@ export function OnlineRoom({ room, token, t, onExit }: Props & { room: RoomConfi
   const [error, setError] = useState('');
   const [showForfeitModal, setShowForfeitModal] = useState(false);
   const socketRef = useRef<WebSocket | null>(null);
+  const latestSequence = useRef(-1);
   const walletRefresh = useRef('');
   const winning = useMemo(() => snapshot?.gameId === 'xo' ? winningLine((snapshot.game as XOState).board) : [], [snapshot]);
 
   useEffect(() => {
     setConnection('connecting'); setError('');
+    // A new socket starts its own snapshot stream, so the stale-snapshot guard restarts with it.
+    latestSequence.current = -1;
     const socketUrl = new URL(`/ws/room/${room.code}`, location.href);
     socketUrl.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     socketUrl.searchParams.set('ticket', ticket);
@@ -82,7 +85,14 @@ export function OnlineRoom({ room, token, t, onExit }: Props & { room: RoomConfi
     socket.onmessage = (event) => {
       try {
         const message = JSON.parse(String(event.data)) as RoomSnapshot | { type: 'error'; error: string };
-        if (message.type === 'state') setSnapshot(message);
+        if (message.type === 'state') {
+          // Slow or retried sockets can deliver an older snapshot after a newer one; never rewind the board.
+          if (typeof message.sequence === 'number') {
+            if (message.sequence < latestSequence.current) return;
+            latestSequence.current = message.sequence;
+          }
+          setSnapshot(message);
+        }
         if (message.type === 'error') setError(message.error);
       } catch { setError(t('onlineDisconnected')); }
     };
@@ -99,7 +109,12 @@ export function OnlineRoom({ room, token, t, onExit }: Props & { room: RoomConfi
     window.dispatchEvent(new Event('direbet:wallet-changed'));
   }, [snapshot]);
 
-  const send = useCallback((payload: unknown) => { if (socketRef.current?.readyState === WebSocket.OPEN) socketRef.current.send(JSON.stringify(payload)); }, []);
+  // Returns false when the action never left the device, so callers can drop optimistic UI.
+  const send = useCallback((payload: unknown): boolean => {
+    if (socketRef.current?.readyState !== WebSocket.OPEN) { setError(t('onlineDisconnected')); return false; }
+    try { socketRef.current.send(JSON.stringify(payload)); return true; }
+    catch { setError(t('onlineDisconnected')); return false; }
+  }, [t]);
   const reconnect = async () => {
     if (!token) { setError(t('onlineRequiresTelegram')); return; }
     try {
@@ -135,6 +150,8 @@ export function OnlineRoom({ room, token, t, onExit }: Props & { room: RoomConfi
   const result = snapshot ? resultCopy(snapshot.gameId, snapshot.game, snapshot.seat, snapshot.you, t, snapshot.terminal) : '';
   const statusText = snapshot?.status === 'waiting' ? t('waitingForPlayer') : snapshot?.status === 'active' ? (isMyTurn(snapshot) ? t('yourTurn') : t('opponent')) : '';
   const clockGame = snapshot?.gameId === 'ludo' ? snapshot.game as LudoState : null;
+  // Shown to both players whenever the server had to play a Ludo turn for someone.
+  const autoPlayNotice = snapshot?.status === 'active' && snapshot.autoPlayed ? t('ludoAutoPlayNotice') : '';
   const outcome = useMemo(() => {
     if (!snapshot) return null;
     if (snapshot.terminal) {
@@ -220,6 +237,7 @@ export function OnlineRoom({ room, token, t, onExit }: Props & { room: RoomConfi
           <button className="ludo-leave" type="button" onClick={requestExit}>↗ {t('exitGame')}</button>
         </div>
       </header>
+      {autoPlayNotice && <p className="ludo-auto-play-notice" role="status">{autoPlayNotice}</p>}
       <div className="ludo-match-header">
         <LudoPlayerPanel player={snapshot.players[firstSeat]} seat={firstSeat} color={colorAt(firstSeat)} crownTarget={state.crownTarget ?? 4} active={state.turn === firstSeat && snapshot.status === 'active' && state.winner === null} own={snapshot.seat === firstSeat} bot={Boolean(snapshot.isPractice && snapshot.players[firstSeat]?.id === snapshot.botId)} finished={state.tokens[firstSeat].filter((position) => position === LUDO_HOME).length} t={t}/>
         <div className="ludo-bet-card">
@@ -256,6 +274,7 @@ export function OnlineRoom({ room, token, t, onExit }: Props & { room: RoomConfi
     {snapshot && <div className="room-seats">{snapshot.players.map((player, index) => <div className="room-seat" key={player.id}><span className={`xo-seat-avatar ${player.mark === 'X' || (player.mark === null && index === 0) ? 'x-seat' : 'o-seat'}`}><PlayerAvatar src={player.id ? `/api/avatar/${player.id}` : undefined} fallback={(player.name.trim()[0] || 'P').toUpperCase()} /></span><span><strong>{player.name}{snapshot.isPractice && player.id === snapshot.botId && <span className="practice-badge">{t('practiceBotLabel')}</span>}</strong><small>{player.mark ? `${player.mark === snapshot.you ? t('you') : t('opponent')} · ${player.mark}` : player.id === snapshot.players[snapshot.seat]?.id ? t('you') : t('opponent')}</small></span><b>{player.mark || (player.online ? '●' : '·')}</b></div>)}{snapshot.status === 'waiting' && snapshot.players.length < 2 && <div className="room-seat waiting-seat"><span className="seat-placeholder">＋</span><span><strong>{t('waitingForPlayer')}</strong><small>{t('shareInvite')}</small></span></div>}</div>}
     {snapshot?.status === 'active' && <>
       <div className="online-game-status" aria-live="polite">{statusText}{snapshot.gameId === 'ludo' && <span className="ludo-turn-clock">◷ {turnSeconds}s</span>}</div>
+      {autoPlayNotice && <p className="ludo-auto-play-notice" role="status">{autoPlayNotice}</p>}
       {snapshot.gameId === 'xo' && <XOBoard game={snapshot.game as XOState} enabled={isMyTurn(snapshot)} winning={winning} onMove={(index) => send({ type: 'move', index })} />}
       {snapshot.gameId === 'ludo' && <OnlineLudo game={snapshot.game as LudoState} seat={snapshot.seat} playerZeroColor={roomLudoColor(snapshot.publicRoom?.options.player0Color)} t={t} send={send} />}
       {snapshot.gameId === 'poker' && <OnlinePoker game={snapshot.game as PokerPublic} seat={snapshot.seat} t={t} send={send} />}
@@ -317,7 +336,7 @@ function XOBoard({ game, enabled, winning, onMove }: { game: XOState; enabled: b
   return <div className="xo-board online-xo-board" role="grid" aria-label="XO">{game.board.map((cell, index) => <button key={index} role="gridcell" className={`xo-cell ${cell ? `mark-${cell.toLowerCase()}` : ''} ${winning.includes(index) ? 'winning-cell' : ''}`} disabled={!enabled || Boolean(cell)} onClick={() => onMove(index)} aria-label={`XO ${index + 1}${cell ? ` ${cell}` : ''}`}>{cell === 'X' ? <span className="x-mark">×</span> : cell === 'O' ? <span className="o-mark">○</span> : ''}</button>)}</div>;
 }
 
-function OnlineLudo({ game, seat, playerZeroColor, notice, t, send }: { game: LudoState; seat: number; playerZeroColor: LudoBoardColor; notice?: string; t: Translator; send: (payload: unknown) => void }) {
+function OnlineLudo({ game, seat, playerZeroColor, notice, t, send }: { game: LudoState; seat: number; playerZeroColor: LudoBoardColor; notice?: string; t: Translator; send: (payload: unknown) => boolean }) {
   const colorFor = (player: number) => player === 0 ? playerZeroColor : oppositeLudoColor(playerZeroColor);
   const canRoll = game.turn === seat && game.dice === null && game.winner === null;
   const statusLabel = game.winner !== null
@@ -325,7 +344,7 @@ function OnlineLudo({ game, seat, playerZeroColor, notice, t, send }: { game: Lu
     : (notice || (game.dice !== null && game.turn === seat ? t('selectToken') : t('marketWaitingTurn')));
   return <>
     <TraditionalLudoBoard game={game} seat={seat} playerZeroColor={playerZeroColor} onMove={(token) => send({ type: 'move', token })}/>
-    <LudoDie value={game.lastDice} rollVersion={game.rollVersion} color={colorFor(game.turn)} canRoll={canRoll} onRoll={() => send({ type: 'roll' })} rollLabel={t('rollDice')} statusLabel={statusLabel}/>
+    <LudoDie value={game.lastDice} rollVersion={game.rollVersion} color={colorFor(game.lastRoller ?? game.turn)} canRoll={canRoll} onRoll={() => send({ type: 'roll' })} rollLabel={t('rollDice')} statusLabel={statusLabel}/>
   </>;
 }
 

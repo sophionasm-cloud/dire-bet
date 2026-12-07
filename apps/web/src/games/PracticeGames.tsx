@@ -103,7 +103,7 @@ export function LudoPractice({ t, onExit, reduceEffects, tutorialMode = false, o
     <LudoDie
       value={state.lastDice}
       rollVersion={state.rollVersion}
-      color={state.turn === 0 ? 'yellow' : 'red'}
+      color={(state.lastRoller ?? state.turn) === 0 ? 'yellow' : 'red'}
       canRoll={state.turn === 0 && state.dice === null && state.winner === null}
       onRoll={() => setState((current) => rollLudo(current, Math.floor(Math.random() * 6) + 1))}
       rollLabel={t('rollDice')}

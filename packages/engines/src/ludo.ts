@@ -6,6 +6,7 @@ export type LudoState = {
   crownTarget: 1 | 2 | 4;
   dice: number | null;
   lastDice: number | null;
+  lastRoller: LudoPlayer | null;
   rollVersion: number;
   consecutiveSixes: number;
   winner: LudoPlayer | null;
@@ -21,7 +22,7 @@ const SAFE_TRACK_CELLS = new Set([0, 8, 13, 21, 26, 34, 39, 47]);
 
 export function initLudo(firstPlayer: LudoPlayer = 0, crownTarget: 1 | 2 | 4 = 4): LudoState {
   if (![1, 2, 4].includes(crownTarget)) throw new Error('Ludo crown target must be 1, 2, or 4.');
-  return { tokens: [[-1, -1, -1, -1], [-1, -1, -1, -1]], turn: firstPlayer, crownTarget, dice: null, lastDice: null, rollVersion: 0, consecutiveSixes: 0, winner: null, lastEvent: null, lastMove: null };
+  return { tokens: [[-1, -1, -1, -1], [-1, -1, -1, -1]], turn: firstPlayer, crownTarget, dice: null, lastDice: null, lastRoller: null, rollVersion: 0, consecutiveSixes: 0, winner: null, lastEvent: null, lastMove: null };
 }
 
 export function legalLudoActions(state: LudoState): number[] {
@@ -36,8 +37,8 @@ export function legalLudoActions(state: LudoState): number[] {
 export function rollLudo(state: LudoState, dice: number): LudoState {
   if (state.winner !== null || state.dice !== null || !Number.isInteger(dice) || dice < 1 || dice > 6) throw new Error('Illegal roll');
   const consecutiveSixes = dice === 6 ? state.consecutiveSixes + 1 : 0;
-  if (consecutiveSixes >= 3) return { ...state, turn: other(state.turn), dice: null, lastDice: dice, rollVersion: state.rollVersion + 1, consecutiveSixes: 0, lastEvent: 'triple-six', lastMove: null };
-  const rolled = { ...state, dice, lastDice: dice, rollVersion: state.rollVersion + 1, consecutiveSixes, lastEvent: 'roll' as const, lastMove: null };
+  if (consecutiveSixes >= 3) return { ...state, turn: other(state.turn), dice: null, lastDice: dice, lastRoller: state.turn, rollVersion: state.rollVersion + 1, consecutiveSixes: 0, lastEvent: 'triple-six', lastMove: null };
+  const rolled = { ...state, dice, lastDice: dice, lastRoller: state.turn, rollVersion: state.rollVersion + 1, consecutiveSixes, lastEvent: 'roll' as const, lastMove: null };
   if (legalLudoActions(rolled).length) return rolled;
   if (dice === 6) return { ...rolled, dice: null, lastEvent: 'extra-roll' };
   return { ...rolled, turn: other(state.turn), dice: null, consecutiveSixes: 0, lastEvent: 'no-move' };
@@ -74,14 +75,21 @@ export function moveLudo(state: LudoState, token: number): LudoState {
   };
 }
 
-export function botLudoToken(state: LudoState): number | null {
+/** Best legal token for whoever is on turn. Used by bots and timeout auto-play. */
+export function bestLudoToken(state: LudoState): number | null {
   const actions = legalLudoActions(state);
-  if (!actions.length || state.turn !== 1) return null;
+  if (!actions.length) return null;
+  const player = state.turn;
   return actions.map((token) => {
     const next = moveLudo(state, token);
-    const score = next.winner === 1 ? 10_000 : next.lastEvent === 'capture' ? 400 : next.lastEvent === 'home' ? 200 : state.tokens[1][token] === -1 ? 80 : (next.tokens[1][token] - state.tokens[1][token]) * 3;
+    const score = next.winner === player ? 10_000 : next.lastEvent === 'capture' ? 400 : next.lastEvent === 'home' ? 200 : state.tokens[player][token] === -1 ? 80 : (next.tokens[player][token] - state.tokens[player][token]) * 3;
     return { token, score };
   }).sort((a, b) => b.score - a.score)[0].token;
+}
+
+export function botLudoToken(state: LudoState): number | null {
+  if (state.turn !== 1) return null;
+  return bestLudoToken(state);
 }
 
 export function viewLudo(state: LudoState): LudoState {
