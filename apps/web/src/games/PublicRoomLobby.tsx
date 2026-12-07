@@ -54,6 +54,7 @@ export default function PublicRoomLobby({ gameId, token, t, displayName, avatarU
   const [notifSaving, setNotifSaving] = useState(false);
   const [notifError, setNotifError] = useState('');
   const [practice, setPractice] = useState(false);
+  const [practiceStake, setPracticeStake] = useState(0);
   const launching = useRef('');
   const creating = useRef(false);
   const settledRefresh = useRef('');
@@ -352,6 +353,7 @@ export default function PublicRoomLobby({ gameId, token, t, displayName, avatarU
   const createDisabled = entry === 0
     ? busy
     : busy || !token || insufficient || Boolean(activeRoom && ['WAITING', 'FULL', 'STARTING'].includes(activeRoom.status));
+  const visibleRooms = practice && practiceStake !== 0 ? rooms.filter((room) => room.entryCredits === practiceStake) : rooms;
 
   // Inline active room in public lobby
 
@@ -361,8 +363,8 @@ export default function PublicRoomLobby({ gameId, token, t, displayName, avatarU
     {!token && <div className="market-signin-hint" role="status">{t('marketTelegramRequired')}</div>}
     <div className="lobby-split-panels">
       <div className="market-room-browser">
-        <div className={`market-section-heading${!loading && !activeRoom && rooms.length === 0 ? ' compact-empty-heading' : ''}`}>
-          <div><h2>{t('marketAvailableRooms')} <b>{rooms.length}</b></h2></div>
+        <div className={`market-section-heading${!loading && !activeRoom && visibleRooms.length === 0 ? ' compact-empty-heading' : ''}`}>
+          <div><h2>{t('marketAvailableRooms')} <b>{visibleRooms.length}</b></h2></div>
           <div className="market-heading-actions">
             <button
               className={`market-notif-btn ${alertPrefs.enabled ? 'is-enabled' : ''}`}
@@ -380,7 +382,7 @@ export default function PublicRoomLobby({ gameId, token, t, displayName, avatarU
             <button className="market-refresh" type="button" aria-label={t('marketRefresh')} title={t('marketRefresh')} disabled={refreshing || loading} onClick={() => { setRefreshing(true); void loadRooms().finally(() => setRefreshing(false)); }}>{refreshing ? '…' : '↻'}</button>
           </div>
         </div>
-        {(activeRoom || loading || rooms.length > 0) && <div className="public-room-list">
+        {(activeRoom || loading || visibleRooms.length > 0) && <div className="public-room-list">
           {activeRoom && ['WAITING', 'FULL', 'STARTING'].includes(activeRoom.status) && (
             <article className="public-room-card my-active-room" style={{ borderColor: '#ffc840', background: 'linear-gradient(115deg, #2b2612ed, #161c2bed)' }}>
               <div className="market-room-primary">
@@ -425,14 +427,14 @@ export default function PublicRoomLobby({ gameId, token, t, displayName, avatarU
               <button className="market-join-button" disabled={busy || !token} onClick={() => void resume()}>{busy ? '…' : t('marketResumeMatch')}</button>
             </div>
           </article>}
-          {loading ? <p className="market-loading-text">{t('marketLoading')}</p> : rooms.filter((r) => r.id !== activeRoom?.id && (!practice || entry === 0 || r.entryCredits === entry)).map((room) => <RoomCard key={room.id} room={room} now={clockNow} busy={busy} canJoin={Boolean(token)} onJoin={() => { setMessage(''); void join(room); }} t={t}/>)}
+          {loading ? <p className="market-loading-text">{t('marketLoading')}</p> : visibleRooms.filter((r) => r.id !== activeRoom?.id).map((room) => <RoomCard key={room.id} room={room} now={clockNow} busy={busy} canJoin={Boolean(token)} onJoin={() => { setMessage(''); void join(room); }} t={t}/>)}
         </div>}
       </div>
       <div className="market-create-panel">
         <div className="market-form-heading"><div><h2>{practice ? t('practiceAutoTitle') : t('marketCreateRoom')}</h2></div><span className="market-capacity">2 {t('marketPlayersRequired')}</span></div>
         {!practice && isLudo && <fieldset className="market-option-field"><legend>{t('marketCrownOptions')}</legend><div className="market-crown-options">{([1, 2, 4] as const).map((count) => <button key={count} type="button" aria-pressed={crownTarget === count} className={crownTarget === count ? 'selected' : ''} onClick={() => setCrownTarget(count)}><span>{Array.from({ length: count }, (_, index) => <i key={index}>♛</i>)}</span><small>{t('marketPawnCount').replace('{count}', String(count))}</small></button>)}</div></fieldset>}
         <div className="market-option-heading"><strong>{t('marketEntryAmount')}</strong><small>{practice ? t('practiceSimulatedStakes') : t('marketDemoCredits')}</small></div>
-        <div className="market-entry-options ludo-entry-options">{practice ? [30, 50, 100].map((value) => <button key={value} type="button" aria-pressed={entry === value} className={entry === value ? 'selected' : ''} onClick={() => setEntry(entry === value ? 0 : value)} title={t('practiceSimulatedStakes')}><strong>{value}</strong></button>) : <><button type="button" aria-pressed={entry === 0} className={entry === 0 ? 'selected' : ''} onClick={() => setEntry(0)}><strong>{t('marketFree')}</strong></button>{STANDARD_PAID_AMOUNTS.map((value) => <button key={value} type="button" aria-pressed={entry === value} className={entry === value ? 'selected' : ''} onClick={() => setEntry(value)} disabled={Boolean(token && balance !== null && value > balance)}><strong>{value}</strong></button>)}</>}</div>
+        <div className="market-entry-options ludo-entry-options">{practice ? [30, 50, 100].map((value) => <button key={value} type="button" aria-pressed={practiceStake === value} className={practiceStake === value ? 'selected' : ''} onClick={() => setPracticeStake(practiceStake === value ? 0 : value)} title={t('practiceSimulatedStakes')}><strong>{value}</strong></button>) : <><button type="button" aria-pressed={entry === 0} className={entry === 0 ? 'selected' : ''} onClick={() => setEntry(0)}><strong>{t('marketFree')}</strong></button>{STANDARD_PAID_AMOUNTS.map((value) => <button key={value} type="button" aria-pressed={entry === value} className={entry === value ? 'selected' : ''} onClick={() => setEntry(value)} disabled={Boolean(token && balance !== null && value > balance)}><strong>{value}</strong></button>)}</>}</div>
         {!practice && isLudo && <fieldset className="market-color-field ludo-color-circles"><legend>{t('marketColor')}</legend><button type="button" aria-label={t('marketYellowVsRed')} aria-pressed={player0Color === 'yellow'} className={`color-choice-yellow ${player0Color === 'yellow' ? 'selected' : ''}`} onClick={() => setPlayer0Color('yellow')}><i className="color-token yellow-token"/><b>VS</b><i className="color-token red-token"/></button><button type="button" aria-label={`${t('marketBlue')} vs ${t('marketGreen')}`} aria-pressed={player0Color === 'blue'} className={`color-choice-blue ${player0Color === 'blue' ? 'selected' : ''}`} onClick={() => setPlayer0Color('blue')}><i className="color-token blue-token"/><b>VS</b><i className="color-token green-token"/></button></fieldset>}
         {practice && <p className="market-message">{t('practiceAutoCopy')}</p>}
         {!practice && entry !== 0 && insufficient && <p className="market-message" role="alert">{t('marketLowBalance')}</p>}
