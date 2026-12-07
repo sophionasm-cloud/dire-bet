@@ -21,7 +21,7 @@ describe('practice opponent settings', () => {
       skill: 85,
       turnDelayMinMs: 6000,
       turnDelayMaxMs: 9000,
-      waitingSeconds: 90,
+      waitingSeconds: 300,
     });
     expect(DEFAULT_PRACTICE_BOT_SETTINGS.botIds).toEqual([
       900001, 900002, 900003, 900004, 900005, 900006, 900007, 900008,

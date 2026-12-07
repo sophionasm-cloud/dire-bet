@@ -55,7 +55,7 @@ export const DEFAULT_PRACTICE_BOT_SETTINGS: PracticeBotSettings = {
   turnDelayMinMs: 6000,
   turnDelayMaxMs: 9000,
   skill: 85,
-  waitingSeconds: 90,
+  waitingSeconds: 300,
 };
 
 const GAMES = new Set<PracticeGame>(['ludo', 'checkers', 'xo']);

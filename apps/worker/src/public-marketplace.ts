@@ -19,6 +19,7 @@ import {
   parsePracticeBotSettings,
   planOrganicLudoTables,
   type PracticeBotSettings,
+  type PracticeGame,
 } from './practice-bots';
 
 type RoomGame = 'xo' | 'ludo' | 'checkers' | 'poker';
@@ -75,7 +76,9 @@ export class Matchmaker {
   private moneyActiveReal = false;
   private schemaReady = false;
   private lastHumanSeenAt = 0;
+  private lastPracticeGame: PracticeGame | null = null;
   private practiceLastRun = 0;
+  private practiceLastCreateAt = 0;
   private practiceActive = true;
   private practiceTopUp: Promise<void> | null = null;
   constructor(private readonly state: DurableObjectState, private readonly env: MarketEnv) {}
@@ -100,12 +103,19 @@ export class Matchmaker {
       await this.expireDueRooms();
       const url = new URL(request.url);
       const path = url.pathname;
+      const requestedGame = url.searchParams.get('gameId');
+      const practiceGame: PracticeGame | null = requestedGame === 'ludo' || requestedGame === 'checkers' || requestedGame === 'xo'
+        ? requestedGame
+        : null;
       const isHumanLobbyPath = path === '/connect' || path === '/connect-counts' || path === '/presence'
         || path === '/list' || path === '/counts' || path === '/mine'
         || path === '/create' || path.startsWith('/join/') || path.startsWith('/session/');
       if (isHumanLobbyPath) this.lastHumanSeenAt = Date.now();
-      if (path !== '/reconcile' && path !== '/settle' && path !== '/void') {
-        await this.maybeEnsurePracticeRooms();
+      // Only top up the game whose lobby is actually open. Creating tables for every
+      // game on every request burned through the free Durable Objects write budget.
+      if (practiceGame && (path === '/connect' || path === '/list')) {
+        this.lastPracticeGame = practiceGame;
+        await this.maybeEnsurePracticeRooms(practiceGame);
       }
       if (path === '/connect' && request.method === 'GET') return this.connect(request);
       if (path === '/connect-counts' && request.method === 'GET') return this.connectCounts(request);
@@ -131,7 +141,12 @@ export class Matchmaker {
       return reply({ error: 'Public room service route not found.' }, 404);
     } catch (error) {
       console.error('Matchmaker error:', error instanceof Error ? error.stack || error.message : String(error));
-      return reply({ error: 'The public room service could not complete that request. Please try again.' }, 503);
+      const quotaExceeded = error instanceof Error && error.message.includes('Exceeded allowed rows written');
+      return reply({
+        error: quotaExceeded
+          ? 'The daily game capacity has been reached. Please try again after 00:00 UTC.'
+          : 'The public room service could not complete that request. Please try again.',
+      }, 503);
     }
   }
 
@@ -147,7 +162,7 @@ export class Matchmaker {
     this.ensureSchema();
     await this.updateMoneyStatus();
     await this.expireDueRooms();
-    await this.ensurePracticeRooms();
+    if (this.lastPracticeGame) await this.ensurePracticeRooms(this.lastPracticeGame);
     await this.scheduleAlarm();
     this.broadcast();
   }
@@ -265,41 +280,39 @@ export class Matchmaker {
     if (!settings) return reply({ error: 'Practice opponent settings are invalid.' }, 400);
     await this.env.DB.prepare('UPDATE practice_bot_settings SET settings_json = ?, updated_at = CURRENT_TIMESTAMP WHERE singleton = 1').bind(JSON.stringify(settings)).run();
     this.adminAudit(adminId, 'PRACTICE_BOTS_SETTINGS_CHANGED', null, settings);
-    await this.ensurePracticeRooms();
+    await this.ensurePracticeRooms(this.lastPracticeGame ?? undefined);
     await this.scheduleAlarm();
     this.broadcast();
     return reply({ settings });
   }
 
-  private async maybeEnsurePracticeRooms(): Promise<void> {
+  private async maybeEnsurePracticeRooms(game: PracticeGame): Promise<void> {
     const now = Date.now();
     if (now - this.practiceLastRun < 15_000) return;
     this.practiceLastRun = now;
-    await this.ensurePracticeRooms().catch(() => undefined);
+    await this.ensurePracticeRooms(game).catch(() => undefined);
   }
 
   /** Serialize the alarm and request-time top-ups so a slot cannot be filled twice. */
-  private async ensurePracticeRooms(): Promise<void> {
+  private async ensurePracticeRooms(game?: PracticeGame): Promise<void> {
     if (this.practiceTopUp) return this.practiceTopUp;
-    this.practiceTopUp = this.runPracticeTopUp().finally(() => { this.practiceTopUp = null; });
+    this.practiceTopUp = this.runPracticeTopUp(game).finally(() => { this.practiceTopUp = null; });
     return this.practiceTopUp;
   }
 
-  private async runPracticeTopUp(): Promise<void> {
+  private async runPracticeTopUp(game?: PracticeGame): Promise<void> {
     const settings = await this.practiceSettings();
     const now = Date.now();
-    if (!settings.enabled || !this.isLobbyActive(now)) return;
-    const pulse = Math.floor(now / 15_000);
+    if (!settings.enabled || !this.isLobbyActive(now) || !game || !settings.games.includes(game)) return;
     const existing = this.state.storage.sql.exec<{ game_id: string; entry_credits: number; bot_id: number | null }>(
-      "SELECT game_id, entry_credits, bot_id FROM public_rooms WHERE is_practice = 1 AND status = 'WAITING' AND expires_at > ?", now,
+      "SELECT game_id, entry_credits, bot_id FROM public_rooms WHERE is_practice = 1 AND status = 'WAITING' AND expires_at > ? AND game_id = ?",
+      now, game,
     ).toArray();
-    const counts = new Map<string, number>();
-    for (const room of existing) {
-      const key = `${room.game_id}:${room.entry_credits}`;
-      counts.set(key, (counts.get(key) || 0) + 1);
-    }
+    const coldStart = existing.length === 0;
+    if (!coldStart && now - this.practiceLastCreateAt < 20_000) return;
+    const pulse = Math.floor(now / 15_000);
 
-    if (settings.games.includes('ludo')) {
+    if (game === 'ludo') {
       const busyRows = this.state.storage.sql.exec<{ bot_id: number }>(
         `SELECT DISTINCT bot_id FROM public_rooms
          WHERE game_id = 'ludo' AND is_practice = 1 AND bot_id IS NOT NULL
@@ -307,7 +320,7 @@ export class Matchmaker {
         now,
       ).toArray();
       const busyBotIds = new Set(busyRows.map((row) => row.bot_id));
-      const existingWaitingAmounts = existing.filter((room) => room.game_id === 'ludo').map((room) => room.entry_credits);
+      const existingWaitingAmounts = existing.map((room) => room.entry_credits);
       const market = this.settings();
       const planned = planOrganicLudoTables({
         eligibleBotIds: settings.botIds,
@@ -318,13 +331,16 @@ export class Matchmaker {
         customEnabled: market.customEnabled,
         waitingSeconds: settings.waitingSeconds,
       });
-      for (let i = 0; i < planned.length; i++) {
-        const plan = planned[i];
+      if (!planned.length) return;
+      this.practiceLastCreateAt = now;
+      // A cold lobby can fill several tables at once. Afterwards add at most one
+      // table per check so a busy lobby cannot exhaust the Durable Objects write quota.
+      for (const plan of planned.slice(0, coldStart ? planned.length : 1)) {
         const house = ludoHousePlayer(plan.botId);
         const bot = await this.env.DB.prepare('SELECT first_name FROM users WHERE id = ? AND is_bot = 1').bind(plan.botId).first<{ first_name: string }>();
         if (!bot) continue;
         const displayName = house ? house.name : bot.first_name;
-        const idempotencyKey = `practice-${plan.botId}-ludo-${plan.amount}-${pulse}-${i}`;
+        const idempotencyKey = `practice-${plan.botId}-ludo-${plan.amount}-${pulse}`;
         if (idempotencyKey.length > 80) continue;
         const body = JSON.stringify({
           gameId: 'ludo',
@@ -338,39 +354,32 @@ export class Matchmaker {
           botId: plan.botId, botName: displayName, settings, waitSeconds: plan.waitSeconds,
         });
       }
+      return;
     }
 
-    let slot = 0;
+    const counts = new Map<number, number>();
+    for (const room of existing) counts.set(room.entry_credits, (counts.get(room.entry_credits) || 0) + 1);
+    const amount = settings.amounts.find((value) => (counts.get(value) || 0) < settings.maxRoomsPerGame);
+    if (amount === undefined) return;
     const noPhotoPool = settings.botIds.filter((id) => !ludoHousePlayer(id)?.avatar);
     const pool = noPhotoPool.length ? noPhotoPool : settings.botIds;
-    for (const game of settings.games) {
-      if (game === 'ludo') continue;
-      for (const amount of settings.amounts) {
-        const key = `${game}:${amount}`;
-        const have = counts.get(key) || 0;
-        for (let index = have; index < settings.maxRoomsPerGame; index++) {
-          const botId = pool[slot % pool.length];
-          slot += 1;
-          const bot = await this.env.DB.prepare('SELECT first_name FROM users WHERE id = ? AND is_bot = 1').bind(botId).first<{ first_name: string }>();
-          if (!bot) continue;
-          const house = ludoHousePlayer(botId);
-          const displayName = house ? house.name : bot.first_name;
-          const idempotencyKey = `practice-${botId}-${game}-${amount}-${pulse}`;
-          if (idempotencyKey.length > 80) continue;
-          const body = JSON.stringify({
-            gameId: game,
-            userId: botId,
-            displayName,
-            entry: { kind: 'standard', amount },
-            options: {},
-            idempotencyKey,
-          });
-          await this.createRoom(new Request('https://market/create-practice', { method: 'POST', headers: { 'content-type': 'application/json' }, body }), {
-            botId, botName: displayName, settings,
-          });
-        }
-      }
-    }
+    const botId = pool[Math.floor(now / 60_000) % pool.length];
+    const bot = await this.env.DB.prepare('SELECT first_name FROM users WHERE id = ? AND is_bot = 1').bind(botId).first<{ first_name: string }>();
+    if (!bot) return;
+    this.practiceLastCreateAt = now;
+    const idempotencyKey = `practice-${botId}-${game}-${amount}-${pulse}`;
+    if (idempotencyKey.length > 80) return;
+    const body = JSON.stringify({
+      gameId: game,
+      userId: botId,
+      displayName: bot.first_name,
+      entry: { kind: 'standard', amount },
+      options: {},
+      idempotencyKey,
+    });
+    await this.createRoom(new Request('https://market/create-practice', { method: 'POST', headers: { 'content-type': 'application/json' }, body }), {
+      botId, botName: bot.first_name, settings,
+    });
   }
 
   private async balance(userId: number): Promise<Response> {
@@ -479,7 +488,6 @@ export class Matchmaker {
     });
     const room = this.roomRow(transaction.roomId);
     if (!room) return reply({ error: 'Room request could not be found.' }, 503);
-    if (transaction.created) await this.scheduleAlarm();
     if (isCancelledOrExpiredRoom(room.status)) {
       this.state.storage.sql.exec('DELETE FROM public_room_idempotency WHERE user_id = ? AND request_key = ?', userId, input.idempotencyKey);
       return reply({ error: 'That room request could not be completed. Start a new request.' }, 409);
@@ -1044,7 +1052,7 @@ export class Matchmaker {
     const next = this.state.storage.sql.exec<{ expires_at: number }>(
       "SELECT MIN(expires_at) AS expires_at FROM public_rooms WHERE status = 'WAITING' OR (status = 'STARTING' AND game_ready = 0)",
     ).toArray()[0]?.expires_at;
-    const nextTopUp = this.practiceActive && this.isLobbyActive() ? Date.now() + 30_000 : null;
+    const nextTopUp = this.practiceActive && this.lastPracticeGame && this.isLobbyActive() ? Date.now() + 60_000 : null;
     const target = typeof next === 'number'
       ? nextTopUp === null ? Math.max(Date.now() + 1000, next) : Math.min(Math.max(Date.now() + 1000, next), nextTopUp)
       : nextTopUp;
