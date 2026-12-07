@@ -813,7 +813,7 @@ function avatarImageResponse(bytes: ArrayBuffer, contentType: string | null): Re
 async function serveUserAvatar(userId: number, env: Env): Promise<Response> {
   if (!Number.isSafeInteger(userId) || userId <= 0) return new Response(null, { status: 404 });
   const house = ludoHousePlayer(userId);
-  if (house) {
+  if (house?.avatar) {
     const asset = await env.ASSETS.fetch(new Request(`https://dire-bet.local${house.avatar}`)).catch(() => null);
     const assetType = asset?.headers.get('Content-Type') || '';
     // The SPA fallback answers unknown asset paths with HTML, so only a real image counts.

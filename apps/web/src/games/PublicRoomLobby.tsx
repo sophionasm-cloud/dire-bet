@@ -391,7 +391,7 @@ export default function PublicRoomLobby({ gameId, token, t, displayName, avatarU
             <article className="public-room-card my-active-room" style={{ borderColor: '#ffc840', background: 'linear-gradient(115deg, #2b2612ed, #161c2bed)' }}>
               <div className="market-room-primary">
                 <span className="market-avatar" style={{ borderColor: '#ffc840' }}>
-                  <PlayerAvatar src={activeRoom.creatorAvatarUrl || avatarUrl} fallbackSrc={avatarUrl} fallback={((activeRoom.creatorName || displayName).trim()[0] || 'P').toUpperCase()} />
+                  <PlayerAvatar src={activeRoom.creatorAvatarUrl} fallback={((activeRoom.creatorName || displayName).trim()[0] || 'P').toUpperCase()} />
                 </span>
                 <div className="market-room-player">
                   <strong>{activeRoom.creatorName || displayName}</strong>
@@ -424,7 +424,7 @@ export default function PublicRoomLobby({ gameId, token, t, displayName, avatarU
           {activeRoom?.status === 'IN_PROGRESS' && <article className="public-room-card my-active-room" style={{ borderColor: '#ffc840', background: 'linear-gradient(115deg, #2b2612ed, #161c2bed)' }}>
             <div className="market-room-primary">
               <span className="market-avatar" style={{ borderColor: '#ffc840' }}>
-                <PlayerAvatar src={activeRoom.creatorAvatarUrl || avatarUrl} fallbackSrc={avatarUrl} fallback={((activeRoom.creatorName || displayName).trim()[0] || 'P').toUpperCase()} />
+                <PlayerAvatar src={activeRoom.creatorAvatarUrl} fallback={((activeRoom.creatorName || displayName).trim()[0] || 'P').toUpperCase()} />
               </span>
               <div className="market-room-player"><strong>{activeRoom.creatorName || displayName}</strong><small style={{ color: '#ffc840' }}>{t('marketInProgress')}</small></div>
               <div className="market-room-stake"><strong>{activeRoom.entryCredits === 0 ? t('marketFree') : formatCredits(activeRoom.entryCredits)}</strong><small>{activeRoom.entryCredits === 0 ? t('marketNoEntry') : t('marketDemoCredits')}</small></div>

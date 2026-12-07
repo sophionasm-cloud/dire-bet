@@ -39,7 +39,7 @@ export default function RoomManagement({ token }: Props) {
   const [practiceSkill, setPracticeSkill] = useState('40');
   const [practiceDelayMin, setPracticeDelayMin] = useState('6000');
   const [practiceDelayMax, setPracticeDelayMax] = useState('9000');
-  const [practiceWaiting, setPracticeWaiting] = useState('300');
+  const [practiceWaiting, setPracticeWaiting] = useState('90');
   const [practiceBotIds, setPracticeBotIds] = useState<number[]>([900001, 900002, 900003, 900004, 900005]);
   const [practiceSaving, setPracticeSaving] = useState(false);
 
