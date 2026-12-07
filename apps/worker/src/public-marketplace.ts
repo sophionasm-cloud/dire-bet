@@ -67,6 +67,7 @@ export class Matchmaker {
   private moneyActiveReal = false;
   private practiceLastRun = 0;
   private practiceActive = true;
+  private practiceTopUp: Promise<void> | null = null;
   constructor(private readonly state: DurableObjectState, private readonly env: MarketEnv) {}
 
   private async updateMoneyStatus(): Promise<void> {
@@ -242,7 +243,14 @@ export class Matchmaker {
     await this.ensurePracticeRooms().catch(() => undefined);
   }
 
+  /** Serialize the alarm and request-time top-ups so a slot cannot be filled twice. */
   private async ensurePracticeRooms(): Promise<void> {
+    if (this.practiceTopUp) return this.practiceTopUp;
+    this.practiceTopUp = this.runPracticeTopUp().finally(() => { this.practiceTopUp = null; });
+    return this.practiceTopUp;
+  }
+
+  private async runPracticeTopUp(): Promise<void> {
     const settings = await this.practiceSettings();
     if (!settings.enabled) return;
     const now = Date.now();
