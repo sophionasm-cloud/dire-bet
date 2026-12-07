@@ -80,22 +80,69 @@ export function applyCheckerMove(state: CheckersState, from: number, to: number)
   return finishTurn(next);
 }
 
+function evaluateCheckers(state: CheckersState, perspective: CheckerPlayer): number {
+  if (state.winner !== null) return state.winner === perspective ? 50_000 : -50_000;
+  let score = 0;
+  for (let index = 0; index < 64; index++) {
+    const piece = state.board[index];
+    if (!piece) continue;
+    const row = Math.floor(index / 8);
+    const col = index % 8;
+    const sign = piece.player === perspective ? 1 : -1;
+    let value = piece.king ? 185 : 100;
+    const advance = piece.player === 1 ? row : 7 - row;
+    if (!piece.king) value += advance * 6;
+    if (row >= 2 && row <= 5 && col >= 2 && col <= 5) value += 10;
+    // Back-row guard prevents easy opponent promotions.
+    if (!piece.king && ((piece.player === 1 && row === 0) || (piece.player === 0 && row === 7))) value += 14;
+    score += sign * value;
+  }
+  return score;
+}
+
+function searchCheckers(state: CheckersState, depth: number, alpha: number, beta: number, perspective: CheckerPlayer): number {
+  if (state.winner !== null || depth <= 0) return evaluateCheckers(state, perspective);
+  const moves = legalCheckerMoves(state);
+  if (!moves.length) return state.turn === perspective ? -50_000 : 50_000;
+  const maximizing = state.turn === perspective;
+  let best = maximizing ? -Infinity : Infinity;
+  for (const move of moves) {
+    const next = applyCheckerMove(state, move.from, move.to);
+    // Keep same depth on chained multi-jumps so tactics resolve cleanly.
+    const nextDepth = next.turn === state.turn ? depth : depth - 1;
+    const val = searchCheckers(next, nextDepth, alpha, beta, perspective);
+    if (maximizing) {
+      if (val > best) best = val;
+      if (best > alpha) alpha = best;
+    } else {
+      if (val < best) best = val;
+      if (best < beta) beta = best;
+    }
+    if (beta <= alpha) break;
+  }
+  return best;
+}
+
 export function botCheckerMove(state: CheckersState): CheckerMove | null {
   if (state.turn !== 1 || state.winner !== null) return null;
   const moves = legalCheckerMoves(state);
   if (!moves.length) return null;
-  const scored = moves.map((move) => {
+  if (moves.length === 1) return moves[0];
+  const depth = moves.length <= 6 ? 4 : 3;
+  let bestMove = moves[0];
+  let bestScore = -Infinity;
+  for (const move of moves) {
     const next = applyCheckerMove(state, move.from, move.to);
-    const row = Math.floor(move.to / 8);
-    const column = move.to % 8;
-    let score = 7 - Math.abs(3.5 - row) - Math.abs(3.5 - column);
-    if (next.winner === state.turn) score += 10_000;
-    if (move.captured !== null) score += 500;
-    if (next.lastMove?.promoted) score += 400;
-    if (next.chain !== null) score += 200;
-    return { move, score };
-  });
-  return scored.sort((a, b) => b.score - a.score)[0].move;
+    const nextDepth = next.turn === state.turn ? depth : depth - 1;
+    let score = searchCheckers(next, nextDepth, -Infinity, Infinity, 1);
+    if (next.lastMove?.promoted) score += 25;
+    if (move.captured !== null) score += 15;
+    if (score > bestScore) {
+      bestScore = score;
+      bestMove = move;
+    }
+  }
+  return bestMove;
 }
 
 function finishTurn(state: CheckersState): CheckersState {

@@ -75,16 +75,92 @@ export function moveLudo(state: LudoState, token: number): LudoState {
   };
 }
 
+function trackCellFor(player: LudoPlayer, position: number): number | null {
+  if (position < 0 || position >= TRACK_LENGTH - 1) return null;
+  return (position + STARTS[player]) % TRACK_LENGTH;
+}
+
+function threatCount(tokens: [number[], number[]], player: LudoPlayer, position: number): number {
+  const cell = trackCellFor(player, position);
+  if (cell === null || SAFE_TRACK_CELLS.has(cell)) return 0;
+  const opponent = other(player);
+  let threats = 0;
+  for (const oppPos of tokens[opponent]) {
+    const oppCell = trackCellFor(opponent, oppPos);
+    if (oppCell === null) continue;
+    const distance = (cell - oppCell + TRACK_LENGTH) % TRACK_LENGTH;
+    if (distance >= 1 && distance <= 6) threats++;
+  }
+  return threats;
+}
+
+function attackCount(tokens: [number[], number[]], player: LudoPlayer, position: number): number {
+  const cell = trackCellFor(player, position);
+  if (cell === null) return 0;
+  const opponent = other(player);
+  let targets = 0;
+  for (const oppPos of tokens[opponent]) {
+    const oppCell = trackCellFor(opponent, oppPos);
+    if (oppCell === null || SAFE_TRACK_CELLS.has(oppCell)) continue;
+    const distance = (oppCell - cell + TRACK_LENGTH) % TRACK_LENGTH;
+    if (distance >= 1 && distance <= 6) targets++;
+  }
+  return targets;
+}
+
+/** Score a legal token choice from the perspective of whoever is on turn. */
+export function scoreLudoMove(state: LudoState, token: number): number {
+  const player = state.turn;
+  const opponent = other(player);
+  const previous = state.tokens[player][token];
+  const next = moveLudo(state, token);
+  const nextPos = next.tokens[player][token];
+
+  if (next.winner === player) return 100_000;
+
+  let score = 0;
+  if (next.lastEvent === 'capture' && next.lastMove?.captured) {
+    const victimPos = state.tokens[opponent][next.lastMove.captured.token];
+    score += 1_200 + Math.max(0, victimPos) * 15;
+  }
+  if (next.lastEvent === 'home') score += 900;
+
+  // Entering the safe home stretch from the outer track is very strong.
+  if (previous < TRACK_LENGTH - 1 && nextPos >= TRACK_LENGTH - 1) score += 500;
+
+  // Leaving base gets another token into play.
+  if (previous === -1 && nextPos === 0) {
+    const activeCount = state.tokens[player].filter((p) => p >= 0 && p < HOME).length;
+    score += activeCount === 0 ? 550 : 260;
+  }
+
+  const wasThreatened = threatCount(state.tokens, player, previous);
+  const nowThreatened = threatCount(next.tokens, player, nextPos);
+  const nowCell = trackCellFor(player, nextPos);
+
+  if (wasThreatened > 0 && nowThreatened === 0) score += 420 + Math.max(0, previous) * 6;
+  if (nowThreatened > 0) score -= nowThreatened * (260 + nextPos * 6);
+  if (nowCell !== null && SAFE_TRACK_CELLS.has(nowCell)) score += 220;
+
+  const attacks = attackCount(next.tokens, player, nextPos);
+  if (attacks > 0) score += attacks * 110;
+
+  // Prioritize pushing the lead token(s), especially in 1-crown matches.
+  const leadPos = Math.max(...state.tokens[player].filter((p) => p < HOME), -1);
+  const progressWeight = state.crownTarget === 1 ? 9 : state.crownTarget === 2 ? 6 : 4;
+  score += Math.max(0, nextPos) * progressWeight;
+  if (previous === leadPos && previous >= 0) score += 90;
+
+  return score;
+}
+
 /** Best legal token for whoever is on turn. Used by bots and timeout auto-play. */
 export function bestLudoToken(state: LudoState): number | null {
   const actions = legalLudoActions(state);
   if (!actions.length) return null;
-  const player = state.turn;
-  return actions.map((token) => {
-    const next = moveLudo(state, token);
-    const score = next.winner === player ? 10_000 : next.lastEvent === 'capture' ? 400 : next.lastEvent === 'home' ? 200 : state.tokens[player][token] === -1 ? 80 : (next.tokens[player][token] - state.tokens[player][token]) * 3;
-    return { token, score };
-  }).sort((a, b) => b.score - a.score)[0].token;
+  return actions
+    .map((token) => ({ token, score: scoreLudoMove(state, token) }))
+    .sort((a, b) => b.score - a.score)[0].token;
 }
 
 export function botLudoToken(state: LudoState): number | null {

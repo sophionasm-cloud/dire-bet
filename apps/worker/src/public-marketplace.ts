@@ -13,7 +13,13 @@ import {
   type MarketplaceSettings,
 } from './marketplace';
 import { moneyActivationRecorded, moneyEligibilityError, type ActivationEnv } from './activation';
-import { DEFAULT_PRACTICE_BOT_SETTINGS, LUDO_HOUSE_PLAYERS, parsePracticeBotSettings, type PracticeBotSettings } from './practice-bots';
+import {
+  DEFAULT_PRACTICE_BOT_SETTINGS,
+  ludoHousePlayer,
+  parsePracticeBotSettings,
+  planOrganicLudoTables,
+  type PracticeBotSettings,
+} from './practice-bots';
 
 type RoomGame = 'xo' | 'ludo' | 'checkers' | 'poker';
 type PublicStatus = 'WAITING' | 'FULL' | 'STARTING' | 'IN_PROGRESS' | 'SETTLING' | 'COMPLETED' | 'CANCELLED' | 'EXPIRED';
@@ -62,13 +68,21 @@ function safeOptions(gameId: RoomGame, input: unknown): Record<string, unknown> 
 
 function credits(tenths: number): number { return Math.round(tenths) / 10; }
 
+const PRACTICE_IDLE_MS = 5 * 60_000;
+
 export class Matchmaker {
   private moneyActive = false;
   private moneyActiveReal = false;
+  private schemaReady = false;
+  private lastHumanSeenAt = 0;
   private practiceLastRun = 0;
   private practiceActive = true;
   private practiceTopUp: Promise<void> | null = null;
   constructor(private readonly state: DurableObjectState, private readonly env: MarketEnv) {}
+
+  private isLobbyActive(now = Date.now()): boolean {
+    return this.state.getWebSockets().length > 0 || (this.lastHumanSeenAt > 0 && now - this.lastHumanSeenAt < PRACTICE_IDLE_MS);
+  }
 
   private async updateMoneyStatus(): Promise<void> {
     this.moneyActiveReal = await moneyActivationRecorded(this.env);
@@ -80,13 +94,19 @@ export class Matchmaker {
   }
 
   async fetch(request: Request): Promise<Response> {
-    this.ensureSchema();
-    await this.updateMoneyStatus();
-    await this.expireDueRooms();
-    await this.maybeEnsurePracticeRooms();
-    const url = new URL(request.url);
-    const path = url.pathname;
     try {
+      this.ensureSchema();
+      await this.updateMoneyStatus();
+      await this.expireDueRooms();
+      const url = new URL(request.url);
+      const path = url.pathname;
+      const isHumanLobbyPath = path === '/connect' || path === '/connect-counts' || path === '/presence'
+        || path === '/list' || path === '/counts' || path === '/mine'
+        || path === '/create' || path.startsWith('/join/') || path.startsWith('/session/');
+      if (isHumanLobbyPath) this.lastHumanSeenAt = Date.now();
+      if (path !== '/reconcile' && path !== '/settle' && path !== '/void') {
+        await this.maybeEnsurePracticeRooms();
+      }
       if (path === '/connect' && request.method === 'GET') return this.connect(request);
       if (path === '/connect-counts' && request.method === 'GET') return this.connectCounts(request);
       if (path === '/presence' && request.method === 'POST') return this.presence(request);
@@ -109,7 +129,8 @@ export class Matchmaker {
       if (path === '/admin/practice-bots' && request.method === 'PUT') return this.updatePracticeSettings(request);
       if (path.startsWith('/admin/cancel/') && request.method === 'POST') return this.cancelRoom(path.slice('/admin/cancel/'.length), Number(request.headers.get('X-Market-Admin')), true);
       return reply({ error: 'Public room service route not found.' }, 404);
-    } catch {
+    } catch (error) {
+      console.error('Matchmaker error:', error instanceof Error ? error.stack || error.message : String(error));
       return reply({ error: 'The public room service could not complete that request. Please try again.' }, 503);
     }
   }
@@ -145,7 +166,20 @@ export class Matchmaker {
   }
 
   private ensureSchema(): void {
+    if (this.schemaReady) return;
     const sql = this.state.storage.sql;
+    const hasTables = sql.exec<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name='marketplace_settings'",
+    ).toArray().length > 0;
+    if (hasTables) {
+      const roomCols = sql.exec<{ name: string }>('PRAGMA table_info(public_rooms)').toArray();
+      const playerCols = sql.exec<{ name: string }>('PRAGMA table_info(public_room_players)').toArray();
+      const hasSettingsRow = sql.exec<{ settings_json: string }>('SELECT settings_json FROM marketplace_settings WHERE singleton = 1').toArray().length > 0;
+      if (roomCols.some((c) => c.name === 'bot_id') && playerCols.some((c) => c.name === 'disconnected_at') && hasSettingsRow) {
+        this.schemaReady = true;
+        return;
+      }
+    }
     sql.exec(`CREATE TABLE IF NOT EXISTS public_rooms (
       id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, game_id TEXT NOT NULL, creator_id INTEGER NOT NULL,
       creator_name TEXT NOT NULL, status TEXT NOT NULL, capacity INTEGER NOT NULL, player_count INTEGER NOT NULL,
@@ -195,6 +229,7 @@ export class Matchmaker {
     if (storedSettings && (storedSettings.includes('[10,') || storedSettings.includes(',20,') || !storedSettings.includes('10000') || !storedSettings.includes(`"waitingSeconds":${MATCHMAKING_WAITING_SECONDS}`))) {
       sql.exec('UPDATE marketplace_settings SET settings_json = ?, updated_at = ? WHERE singleton = 1', JSON.stringify(DEFAULT_MARKETPLACE_SETTINGS), Date.now());
     }
+    this.schemaReady = true;
   }
 
   private settings(): MarketplaceSettings {
@@ -252,36 +287,73 @@ export class Matchmaker {
 
   private async runPracticeTopUp(): Promise<void> {
     const settings = await this.practiceSettings();
-    if (!settings.enabled) return;
     const now = Date.now();
+    if (!settings.enabled || !this.isLobbyActive(now)) return;
     const pulse = Math.floor(now / 15_000);
-    const existing = this.state.storage.sql.exec<{ game_id: string; entry_credits: number }>(
-      "SELECT game_id, entry_credits FROM public_rooms WHERE is_practice = 1 AND status = 'WAITING' AND expires_at > ?", now,
+    const existing = this.state.storage.sql.exec<{ game_id: string; entry_credits: number; bot_id: number | null }>(
+      "SELECT game_id, entry_credits, bot_id FROM public_rooms WHERE is_practice = 1 AND status = 'WAITING' AND expires_at > ?", now,
     ).toArray();
     const counts = new Map<string, number>();
     for (const room of existing) {
       const key = `${room.game_id}:${room.entry_credits}`;
       counts.set(key, (counts.get(key) || 0) + 1);
     }
+
+    if (settings.games.includes('ludo')) {
+      const busyRows = this.state.storage.sql.exec<{ bot_id: number }>(
+        `SELECT DISTINCT bot_id FROM public_rooms
+         WHERE game_id = 'ludo' AND is_practice = 1 AND bot_id IS NOT NULL
+           AND (status IN ('FULL', 'STARTING', 'IN_PROGRESS', 'SETTLING') OR (status = 'WAITING' AND expires_at > ?))`,
+        now,
+      ).toArray();
+      const busyBotIds = new Set(busyRows.map((row) => row.bot_id));
+      const existingWaitingAmounts = existing.filter((room) => room.game_id === 'ludo').map((room) => room.entry_credits);
+      const market = this.settings();
+      const planned = planOrganicLudoTables({
+        eligibleBotIds: settings.botIds,
+        busyBotIds,
+        existingWaitingAmounts,
+        configuredAmounts: settings.amounts,
+        standardAmounts: market.standardAmounts,
+        customEnabled: market.customEnabled,
+        waitingSeconds: settings.waitingSeconds,
+      });
+      for (let i = 0; i < planned.length; i++) {
+        const plan = planned[i];
+        const house = ludoHousePlayer(plan.botId);
+        const bot = await this.env.DB.prepare('SELECT first_name FROM users WHERE id = ? AND is_bot = 1').bind(plan.botId).first<{ first_name: string }>();
+        if (!bot) continue;
+        const displayName = house ? house.name : bot.first_name;
+        const idempotencyKey = `practice-${plan.botId}-ludo-${plan.amount}-${pulse}-${i}`;
+        if (idempotencyKey.length > 80) continue;
+        const body = JSON.stringify({
+          gameId: 'ludo',
+          userId: plan.botId,
+          displayName,
+          entry: { kind: plan.entryKind, amount: plan.amount },
+          options: { player0Color: plan.player0Color, crownTarget: plan.crownTarget },
+          idempotencyKey,
+        });
+        await this.createRoom(new Request('https://market/create-practice', { method: 'POST', headers: { 'content-type': 'application/json' }, body }), {
+          botId: plan.botId, botName: displayName, settings, waitSeconds: plan.waitSeconds,
+        });
+      }
+    }
+
     let slot = 0;
+    const noPhotoPool = settings.botIds.filter((id) => !ludoHousePlayer(id)?.avatar);
+    const pool = noPhotoPool.length ? noPhotoPool : settings.botIds;
     for (const game of settings.games) {
+      if (game === 'ludo') continue;
       for (const amount of settings.amounts) {
         const key = `${game}:${amount}`;
         const have = counts.get(key) || 0;
         for (let index = have; index < settings.maxRoomsPerGame; index++) {
-          // Keyed by stake so a table keeps the same name when it is recreated.
-          const houseIndex = Math.max(0, settings.amounts.indexOf(amount)) % LUDO_HOUSE_PLAYERS.length;
-          const houseCandidate = LUDO_HOUSE_PLAYERS[houseIndex];
-          const house = game === 'ludo' && settings.botIds.includes(houseCandidate.id) ? houseCandidate : null;
-          // XO and Checkers keep their own practice opponents, so they never borrow a Ludo photo.
-          const rotation = game === 'ludo'
-            ? settings.botIds
-            : settings.botIds.filter((id) => !LUDO_HOUSE_PLAYERS.some((player) => player.id === id));
-          const pool = rotation.length ? rotation : settings.botIds;
-          const botId = house ? house.id : pool[slot % pool.length];
+          const botId = pool[slot % pool.length];
           slot += 1;
-          const bot = await this.env.DB.prepare('SELECT first_name, username FROM users WHERE id = ? AND is_bot = 1').bind(botId).first<{ first_name: string; username: string | null }>();
+          const bot = await this.env.DB.prepare('SELECT first_name FROM users WHERE id = ? AND is_bot = 1').bind(botId).first<{ first_name: string }>();
           if (!bot) continue;
+          const house = ludoHousePlayer(botId);
           const displayName = house ? house.name : bot.first_name;
           const idempotencyKey = `practice-${botId}-${game}-${amount}-${pulse}`;
           if (idempotencyKey.length > 80) continue;
@@ -290,7 +362,7 @@ export class Matchmaker {
             userId: botId,
             displayName,
             entry: { kind: 'standard', amount },
-            options: game === 'ludo' ? { player0Color: 'yellow', crownTarget: 1 } : {},
+            options: {},
             idempotencyKey,
           });
           await this.createRoom(new Request('https://market/create-practice', { method: 'POST', headers: { 'content-type': 'application/json' }, body }), {
@@ -355,7 +427,7 @@ export class Matchmaker {
     return this.creditWallet(userId, amountSantim, 'refund', `room-refund:${holdKey}`, reference, walletKind);
   }
 
-  private async createRoom(request: Request, practice?: { botId: number; botName: string; settings: PracticeBotSettings }): Promise<Response> {
+  private async createRoom(request: Request, practice?: { botId: number; botName: string; settings: PracticeBotSettings; waitSeconds?: number }): Promise<Response> {
     const raw = await request.json().catch(() => null);
     const input = raw as {
       gameId?: unknown; userId?: unknown; displayName?: unknown; entry?: unknown;
@@ -380,7 +452,7 @@ export class Matchmaker {
     }
     const displayName = (practice ? practice.botName : input.displayName).slice(0, 32);
     const createdAt = Date.now();
-    const practiceWaitMs = practice ? practice.settings.waitingSeconds * 1000 : MATCHMAKING_WAITING_SECONDS * 1000;
+    const practiceWaitMs = practice ? (practice.waitSeconds ?? practice.settings.waitingSeconds) * 1000 : MATCHMAKING_WAITING_SECONDS * 1000;
     const expiresAt = createdAt + practiceWaitMs;
     const transaction = this.state.storage.transactionSync(() => {
       const existing = this.state.storage.sql.exec<{ room_id: string }>('SELECT room_id FROM public_room_idempotency WHERE user_id = ? AND request_key = ?', userId, input.idempotencyKey).toArray()[0];
@@ -393,8 +465,9 @@ export class Matchmaker {
       }
       let code = roomCode();
       for (let attempt = 0; attempt < 8 && this.roomRow(code); attempt++) code = roomCode();
-      const walletKind = amount > 0 && !practice ? this.walletKind() : 'free';
-      const reservedSantim = practice ? 0 : amount * 100;
+      const staked = amount > 0 && this.moneyActive && (!practice || input.gameId === 'ludo');
+      const walletKind = staked ? this.walletKind() : 'free';
+      const reservedSantim = staked ? amount * 100 : 0;
       this.state.storage.sql.exec(`INSERT INTO public_rooms (id, code, game_id, creator_id, creator_name, status, capacity, player_count,
         entry_credits, options_json, created_at, expires_at, commission_bps, match_id, game_ready, wallet_kind, is_practice, bot_id)
         VALUES (?, ?, ?, ?, ?, 'STARTING', 2, 1, ?, ?, ?, ?, 0, NULL, 0, ?, ?, ?)`,
@@ -412,9 +485,9 @@ export class Matchmaker {
       return reply({ error: 'That room request could not be completed. Start a new request.' }, 409);
     }
     if (!transaction.created && room.game_ready !== 1) return reply({ error: 'Room setup is still in progress. Refresh in a moment.' }, 409);
-    if (transaction.created && amount > 0 && !practice) {
+    if (transaction.created && amount > 0 && isFundedWalletKind(room.wallet_kind)) {
       const holdKey = `public-room-entry:${room.code}:0`;
-      const roomWalletKind = isFundedWalletKind(room.wallet_kind) ? room.wallet_kind : this.walletKind();
+      const roomWalletKind = room.wallet_kind;
       if (!(await this.reserveWallet(userId, amount * 100, holdKey, room.code, roomWalletKind))) {
         await this.cancelBySystem(room.id, 'INSUFFICIENT_WALLET_BALANCE', false);
         return reply({ error: 'Your available wallet balance is too low for this room.' }, 402);
@@ -682,7 +755,7 @@ export class Matchmaker {
 
   private async reconcile(): Promise<Response> {
     this.state.storage.sql.exec(`UPDATE public_room_players SET disconnected_at = COALESCE(disconnected_at, ?)
-      WHERE room_id IN (SELECT id FROM public_rooms WHERE status IN ('COMPLETED','CANCELLED','EXPIRED'))`, Date.now());
+      WHERE disconnected_at IS NULL AND room_id IN (SELECT id FROM public_rooms WHERE status IN ('COMPLETED','CANCELLED','EXPIRED'))`, Date.now());
     const rows = this.state.storage.sql.exec<{ id: string; match_id: string }>("SELECT id, match_id FROM public_rooms WHERE status IN ('IN_PROGRESS','SETTLING') AND match_id IS NOT NULL ORDER BY created_at LIMIT 100").toArray();
     let settled = 0;
     for (const row of rows) {
@@ -887,7 +960,7 @@ export class Matchmaker {
         : row.is_practice ? `Practice vs BOT · ${row.entry_credits} ETB` : row.game_id === 'poker' ? 'Heads-up' : row.game_id === 'checkers' ? 'American · two players' : 'Classic · two players',
       options, status: row.status, createdAt: row.created_at, expiresAt: row.expires_at,
       matchId: row.match_id, winner: row.winner === -1 ? null : row.winner, walletKind: row.wallet_kind,
-      isPractice: row.is_practice === 1, practiceSkill: Number(options.practiceSkill) || 40,
+      isPractice: row.is_practice === 1, practiceSkill: Number(options.practiceSkill) || DEFAULT_PRACTICE_BOT_SETTINGS.skill,
     };
   }
 
@@ -971,7 +1044,7 @@ export class Matchmaker {
     const next = this.state.storage.sql.exec<{ expires_at: number }>(
       "SELECT MIN(expires_at) AS expires_at FROM public_rooms WHERE status = 'WAITING' OR (status = 'STARTING' AND game_ready = 0)",
     ).toArray()[0]?.expires_at;
-    const nextTopUp = this.practiceActive ? Date.now() + 30_000 : null;
+    const nextTopUp = this.practiceActive && this.isLobbyActive() ? Date.now() + 30_000 : null;
     const target = typeof next === 'number'
       ? nextTopUp === null ? Math.max(Date.now() + 1000, next) : Math.min(Math.max(Date.now() + 1000, next), nextTopUp)
       : nextTopUp;

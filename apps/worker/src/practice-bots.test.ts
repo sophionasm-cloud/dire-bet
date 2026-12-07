@@ -5,21 +5,37 @@ import type { XOState } from '@dire-bet/engines/xo';
 import {
   choosePracticeAction,
   DEFAULT_PRACTICE_BOT_SETTINGS,
+  LUDO_HOUSE_PLAYERS,
   parsePracticeBotSettings,
+  planOrganicLudoTables,
+  rollBotLudoDice,
 } from './practice-bots';
 
 describe('practice opponent settings', () => {
-  it('ships a transparent, simulated default profile', () => {
+  it('ships an 8-bot roster with aligned photos and high default skill', () => {
     expect(DEFAULT_PRACTICE_BOT_SETTINGS).toMatchObject({
       enabled: true,
       games: ['ludo', 'checkers', 'xo'],
       amounts: [30, 50, 100],
       maxRoomsPerGame: 1,
-      skill: 40,
+      skill: 85,
       turnDelayMinMs: 6000,
       turnDelayMaxMs: 9000,
+      waitingSeconds: 90,
     });
-    expect(DEFAULT_PRACTICE_BOT_SETTINGS.botIds).toEqual([900001, 900002, 900003, 900004, 900005]);
+    expect(DEFAULT_PRACTICE_BOT_SETTINGS.botIds).toEqual([
+      900001, 900002, 900003, 900004, 900005, 900006, 900007, 900008,
+    ]);
+    expect(LUDO_HOUSE_PLAYERS).toEqual([
+      { id: 900001, name: 'Abdosh 💪💪🫵', avatar: '/brand/bots/bot-1.jpg' },
+      { id: 900002, name: 'Allah 🕌🕋', avatar: '/brand/bots/bot-2.jpg' },
+      { id: 900003, name: 'Dagmawi 🇪🇹🇪🇹🇪🇹', avatar: '/brand/bots/bot-3.jpg' },
+      { id: 900004, name: 'Ashu', avatar: '/brand/bots/bot-4.jpg' },
+      { id: 900005, name: 'Hámžéx Hàbîbíi', avatar: '/brand/bots/bot-5.jpg' },
+      { id: 900006, name: 'addis', avatar: null },
+      { id: 900007, name: 'abel', avatar: null },
+      { id: 900008, name: 'hanah a', avatar: null },
+    ]);
   });
 
   it('normalizes duplicate games and stakes from admin input', () => {
@@ -99,5 +115,44 @@ describe('practice bot move selection', () => {
 
   it('does not move after the game is over', () => {
     expect(choosePracticeAction('xo', { board: Array(9).fill(null), turn: 'X', winner: 'X' } as XOState, 0, 100)).toBeNull();
+  });
+
+  it('plans organic Ludo tables without duplicating busy bots and with staggered timers', () => {
+    let seed = 0.25;
+    const rng = () => {
+      seed = (seed * 9301 + 49297) % 233280;
+      return seed / 233280;
+    };
+    const busy = new Set([900001, 900003]);
+    const planned = planOrganicLudoTables({
+      eligibleBotIds: DEFAULT_PRACTICE_BOT_SETTINGS.botIds,
+      busyBotIds: busy,
+      existingWaitingAmounts: [],
+      configuredAmounts: [30, 50, 100],
+      standardAmounts: [30, 50, 100, 200, 300, 500, 1000],
+      customEnabled: true,
+      waitingSeconds: 90,
+      rng,
+    });
+    expect(planned.length).toBeGreaterThanOrEqual(3);
+    expect(planned.length).toBeLessThanOrEqual(5);
+    for (const room of planned) {
+      expect(busy.has(room.botId)).toBe(false);
+      expect([1, 2, 4]).toContain(room.crownTarget);
+      expect(['yellow', 'blue', 'green', 'red']).toContain(room.player0Color);
+      expect(room.waitSeconds).toBeGreaterThanOrEqual(45);
+      expect(room.waitSeconds).toBeLessThanOrEqual(90);
+    }
+    expect(new Set(planned.map((r) => r.botId)).size).toBe(planned.length);
+  });
+
+  it('returns valid dice rolls 1..6 for bot Ludo turns', () => {
+    const start = initLudo(1, 1);
+    for (let i = 0; i < 20; i++) {
+      const roll = rollBotLudoDice(start, 1, 85);
+      expect(roll).toBeGreaterThanOrEqual(1);
+      expect(roll).toBeLessThanOrEqual(6);
+      expect(Number.isInteger(roll)).toBe(true);
+    }
   });
 });

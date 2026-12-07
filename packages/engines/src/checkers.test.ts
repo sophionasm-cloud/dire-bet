@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyCheckerMove, legalCheckerMoves, newCheckersGame, type CheckersBoard, type CheckersState } from './checkers';
+import { applyCheckerMove, botCheckerMove, legalCheckerMoves, newCheckersGame, type CheckersBoard, type CheckersState } from './checkers';
 
 function state(board: CheckersBoard, turn: 0 | 1): CheckersState {
   return { board, turn, chain: null, winner: null, lastMove: null, moveCount: 0 };
@@ -114,5 +114,15 @@ describe('American checkers rules', () => {
     expect(blocked.winner).toBe(1);
     expect(blocked.turn).toBe(0);
     expect(legalCheckerMoves(blocked)).toEqual([]);
+  });
+
+  it('avoids walking into an immediate capture when a safe move exists', () => {
+    const board = emptyBoard();
+    // Player 1 piece at 17 (row 2, col 1) can move to 24 (safe edge) or 26 (captured by player 0 at 35 -> 17).
+    board[17] = { player: 1, king: false };
+    board[35] = { player: 0, king: false };
+    board[62] = { player: 0, king: false };
+    const move = botCheckerMove(state(board, 1));
+    expect(move).toEqual({ from: 17, to: 24, captured: null });
   });
 });

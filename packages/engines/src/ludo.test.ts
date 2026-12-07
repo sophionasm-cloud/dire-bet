@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { initLudo, legalLudoActions, moveLudo, rollLudo } from './ludo';
+import { bestLudoToken, initLudo, legalLudoActions, moveLudo, rollLudo } from './ludo';
 
 describe('Ludo rules', () => {
   it('requires a six to leave base and grants an extra roll', () => {
@@ -98,5 +98,12 @@ describe('Ludo rules', () => {
     const finished = target - 2;
     const tokens: [number[], number[]] = [[...Array(finished).fill(56), 55, ...Array(3 - finished).fill(-1)], [-1, -1, -1, -1]];
     expect(moveLudo({ ...initLudo(0, target), tokens, dice: 1 }, finished).winner).toBeNull();
+  });
+
+  it('prefers escaping danger onto a safe star cell over moving an unthreatened token into risk', () => {
+    // Player 1 token 0 is at step 7 (track cell 33), threatened by player 0 at step 30 (track cell 30, 3 steps behind).
+    // With dice 1, token 0 moves to step 8 (track cell 34, a safe star cell!).
+    const state = { ...initLudo(1, 1), tokens: [[30, -1, -1, -1], [7, 20, -1, -1]] as [number[], number[]], dice: 1 };
+    expect(bestLudoToken(state)).toBe(0);
   });
 });

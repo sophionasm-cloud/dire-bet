@@ -14,7 +14,7 @@ import { answerDepositCallback, depositDecisionText, editDepositMessage, notifyM
 import { normalizeReference } from './receipt-parser';
 import { CONTENT_KINDS, contentView, parseContentInput, type ContentKind, type ContentRow } from './content';
 import { STAFF_PERMISSIONS, loadStaffActor, normalizeStaffPermissions, parseStaffPermissions, staffHasPermission, staffIsAdmin, type StaffActor } from './staff';
-import { choosePracticeAction, ludoHousePlayer, type PracticeAction } from './practice-bots';
+import { choosePracticeAction, DEFAULT_PRACTICE_BOT_SETTINGS, ludoHousePlayer, rollBotLudoDice, type PracticeAction } from './practice-bots';
 export { moneyActivationRecorded } from './activation';
 
 interface Env {
@@ -813,7 +813,8 @@ function avatarImageResponse(bytes: ArrayBuffer, contentType: string | null): Re
 async function serveUserAvatar(userId: number, env: Env): Promise<Response> {
   if (!Number.isSafeInteger(userId) || userId <= 0) return new Response(null, { status: 404 });
   const house = ludoHousePlayer(userId);
-  if (house?.avatar) {
+  if (house) {
+    if (!house.avatar) return new Response(null, { status: 404, headers: { 'Cache-Control': 'public, max-age=1800' } });
     const asset = await env.ASSETS.fetch(new Request(`https://dire-bet.local${house.avatar}`)).catch(() => null);
     const assetType = asset?.headers.get('Content-Type') || '';
     // The SPA fallback answers unknown asset paths with HTML, so only a real image counts.
@@ -3067,7 +3068,10 @@ async function handleRequest(request: Request, env: Env, ctx?: ExecutionContext)
 export default {
   async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     try { return await handleRequest(request, env, ctx); }
-    catch { return json({ error: 'Service temporarily unavailable' }, 503); }
+    catch (error) {
+      console.error('Unhandled worker error:', error instanceof Error ? error.stack || error.message : String(error));
+      return json({ error: 'Service temporarily unavailable' }, 503);
+    }
   },
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(env.DB.prepare("DELETE FROM sessions WHERE expires_at < CURRENT_TIMESTAMP").run().then(() => undefined).catch(() => undefined));
@@ -3283,11 +3287,11 @@ export class GameRoom {
     const seat = this.botSeat(room);
     if (seat < 0 || gameTurn(room) !== seat || !room.botId) { room.botTurnAt = undefined; return false; }
     if (room.botTurnAt && room.botTurnAt > Date.now()) { await this.scheduleRoomAlarm(room); return false; }
-    const action = choosePracticeAction(room.gameId as 'ludo' | 'checkers' | 'xo', room.game, seat as 0 | 1, room.botProfile?.skill ?? 40);
+    const action = choosePracticeAction(room.gameId as 'ludo' | 'checkers' | 'xo', room.game, seat as 0 | 1, room.botProfile?.skill ?? DEFAULT_PRACTICE_BOT_SETTINGS.skill);
     if (!action) { room.botTurnAt = undefined; await this.state.storage.put('room', room); return false; }
     const previous = { game: room.game, status: room.status, terminal: room.terminal, turnDeadline: room.turnDeadline, timeoutRecorded: room.timeoutRecorded, sequence: room.sequence, botTurnAt: room.botTurnAt, autoPlayed: room.autoPlayed };
     try {
-      room.game = this.applyBotAction(room, action);
+      room.game = this.applyBotAction(room, action, seat as 0 | 1);
       room.botTurnAt = undefined;
       room.sequence++;
       room.autoPlayed = undefined;
@@ -3319,9 +3323,12 @@ export class GameRoom {
     }
   }
 
-  private applyBotAction(room: StoredRoom, action: PracticeAction): RoomState {
+  private applyBotAction(room: StoredRoom, action: PracticeAction, seat: 0 | 1): RoomState {
     if (room.gameId === 'ludo') {
-      if (action.type === 'roll') return rollLudo(room.game as LudoState, secureInt(1, 6));
+      if (action.type === 'roll') {
+        const skill = room.botProfile?.skill ?? DEFAULT_PRACTICE_BOT_SETTINGS.skill;
+        return rollLudo(room.game as LudoState, rollBotLudoDice(room.game as LudoState, seat, skill));
+      }
       if ('token' in action) return moveLudo(room.game as LudoState, action.token);
     }
     if (room.gameId === 'checkers' && action.type === 'move' && 'from' in action && 'to' in action) {
