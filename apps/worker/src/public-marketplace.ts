@@ -18,6 +18,7 @@ import {
   ludoHousePlayer,
   parsePracticeBotSettings,
   planOrganicLudoTables,
+  practiceBudgetRemaining,
   type PracticeBotSettings,
   type PracticeGame,
 } from './practice-bots';
@@ -300,10 +301,22 @@ export class Matchmaker {
     return this.practiceTopUp;
   }
 
+  private practiceTablesCreatedSince(since: number): number {
+    const row = this.state.storage.sql.exec<{ total: number }>(
+      'SELECT COUNT(*) AS total FROM public_rooms WHERE is_practice = 1 AND created_at >= ?',
+      since,
+    ).toArray()[0];
+    return typeof row?.total === 'number' ? row.total : 0;
+  }
+
   private async runPracticeTopUp(game?: PracticeGame): Promise<void> {
     const settings = await this.practiceSettings();
     const now = Date.now();
     if (!settings.enabled || !this.isLobbyActive(now) || !game || !settings.games.includes(game)) return;
+    // Expired practice rooms are kept, so this counts today's table creations without
+    // spending any write budget of its own.
+    const allowance = practiceBudgetRemaining(this.practiceTablesCreatedSince(Math.floor(now / 86_400_000) * 86_400_000));
+    if (allowance === 0) return;
     const existing = this.state.storage.sql.exec<{ game_id: string; entry_credits: number; bot_id: number | null }>(
       "SELECT game_id, entry_credits, bot_id FROM public_rooms WHERE is_practice = 1 AND status = 'WAITING' AND expires_at > ? AND game_id = ?",
       now, game,
@@ -335,7 +348,8 @@ export class Matchmaker {
       this.practiceLastCreateAt = now;
       // A cold lobby can fill several tables at once. Afterwards add at most one
       // table per check so a busy lobby cannot exhaust the Durable Objects write quota.
-      for (const plan of planned.slice(0, coldStart ? planned.length : 1)) {
+      const batch = Math.min(allowance, coldStart ? planned.length : 1);
+      for (const plan of planned.slice(0, batch)) {
         const house = ludoHousePlayer(plan.botId);
         const bot = await this.env.DB.prepare('SELECT first_name FROM users WHERE id = ? AND is_bot = 1').bind(plan.botId).first<{ first_name: string }>();
         if (!bot) continue;

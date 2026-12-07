@@ -58,6 +58,18 @@ export const DEFAULT_PRACTICE_BOT_SETTINGS: PracticeBotSettings = {
   waitingSeconds: 300,
 };
 
+/**
+ * Workers Free allows 100,000 Durable Object rows written per day, shared by every
+ * object on the account. A practice table costs roughly a dozen of those rows across
+ * the Matchmaker and GameRoom, so the lobby gets its own ceiling. When it is reached
+ * the bots stop opening tables instead of starving real players of write capacity.
+ */
+export const PRACTICE_DAILY_TABLE_BUDGET = 3_000;
+
+export function practiceBudgetRemaining(createdToday: number): number {
+  return Math.max(0, PRACTICE_DAILY_TABLE_BUDGET - Math.max(0, createdToday));
+}
+
 const GAMES = new Set<PracticeGame>(['ludo', 'checkers', 'xo']);
 
 export function parsePracticeBotSettings(value: unknown): PracticeBotSettings | null {

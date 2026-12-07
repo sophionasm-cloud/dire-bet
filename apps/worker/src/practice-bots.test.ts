@@ -8,6 +8,8 @@ import {
   LUDO_HOUSE_PLAYERS,
   parsePracticeBotSettings,
   planOrganicLudoTables,
+  PRACTICE_DAILY_TABLE_BUDGET,
+  practiceBudgetRemaining,
   rollBotLudoDice,
 } from './practice-bots';
 
@@ -59,6 +61,14 @@ describe('practice opponent settings', () => {
     ['a waiting room below one minute', { waitingSeconds: 30 }],
   ])('rejects %s', (_label, override) => {
     expect(parsePracticeBotSettings({ ...DEFAULT_PRACTICE_BOT_SETTINGS, ...override })).toBeNull();
+  });
+
+  it('caps daily practice tables so bots cannot exhaust the account write budget', () => {
+    expect(practiceBudgetRemaining(0)).toBe(PRACTICE_DAILY_TABLE_BUDGET);
+    expect(practiceBudgetRemaining(PRACTICE_DAILY_TABLE_BUDGET - 1)).toBe(1);
+    expect(practiceBudgetRemaining(PRACTICE_DAILY_TABLE_BUDGET)).toBe(0);
+    expect(practiceBudgetRemaining(PRACTICE_DAILY_TABLE_BUDGET * 3)).toBe(0);
+    expect(practiceBudgetRemaining(-5)).toBe(PRACTICE_DAILY_TABLE_BUDGET);
   });
 });
 
