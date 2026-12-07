@@ -53,6 +53,7 @@ export default function PublicRoomLobby({ gameId, token, t, displayName, avatarU
   const [draftMaxEtb, setDraftMaxEtb] = useState(alertPrefs.maxEtb);
   const [notifSaving, setNotifSaving] = useState(false);
   const [notifError, setNotifError] = useState('');
+  const [practice, setPractice] = useState(false);
   const launching = useRef('');
   const creating = useRef(false);
   const settledRefresh = useRef('');
@@ -67,7 +68,7 @@ export default function PublicRoomLobby({ gameId, token, t, displayName, avatarU
 
   const loadRooms = useCallback(async () => {
     try {
-      const response = await fetch(`/api/public-rooms?gameId=${gameId}`);
+      const response = await fetch(`/api/public-rooms?gameId=${gameId}${practice ? '&practice=1' : ''}`);
       const body = await response.json() as { rooms?: MarketplaceRoom[] };
       if (response.ok) {
         const nextRooms = (body.rooms || []).filter((room) => !cancelledRooms.current.has(room.id));
@@ -76,7 +77,7 @@ export default function PublicRoomLobby({ gameId, token, t, displayName, avatarU
       }
     } catch { setConnection('offline'); }
     finally { setLoading(false); }
-  }, [gameId]);
+  }, [gameId, practice]);
 
   useEffect(() => {
     let live = true;
@@ -96,7 +97,7 @@ export default function PublicRoomLobby({ gameId, token, t, displayName, avatarU
         if (!live) return;
         if (configResult.status === 'fulfilled') setSettings(configResult.value);
         if (balanceResult.status === 'fulfilled' && balanceResult.value) setBalance(balanceResult.value.balance);
-        if (ownResult.status === 'fulfilled' && mutation === roomMutation.current) {
+        if (ownResult.status === 'fulfilled' && !practice && mutation === roomMutation.current) {
           const own = ownResult.value.room;
           if (!own || ['COMPLETED', 'CANCELLED', 'EXPIRED'].includes(own.status)) {
             setActiveRoom(null);
@@ -126,6 +127,7 @@ export default function PublicRoomLobby({ gameId, token, t, displayName, avatarU
         const address = new URL('/ws/public-rooms', location.href);
         address.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
         address.searchParams.set('gameId', gameId);
+        if (practice) address.searchParams.set('practice', '1');
         if (ticketBody?.ticket) address.searchParams.set('ticket', ticketBody.ticket);
         socket = new WebSocket(address);
         socket.onopen = () => { if (live) setConnection('connected'); };
@@ -163,7 +165,7 @@ export default function PublicRoomLobby({ gameId, token, t, displayName, avatarU
       void connect();
       const pollMarket = async () => {
         void loadRooms();
-        if (token) {
+        if (token && !practice) {
           try {
             const res = await fetch(`/api/public-rooms/mine?gameId=${gameId}`, { headers });
             if (res.ok) {
@@ -184,7 +186,7 @@ export default function PublicRoomLobby({ gameId, token, t, displayName, avatarU
     };
     void load();
     return () => { live = false; if (poll) window.clearInterval(poll); if (retry) window.clearTimeout(retry); socket?.close(1000, 'Leaving public room list'); };
-  }, [gameId, token, headers, loadRooms]);
+  }, [gameId, token, headers, loadRooms, practice]);
 
   useEffect(() => {
     if (!activeRoom) return;
@@ -354,7 +356,7 @@ export default function PublicRoomLobby({ gameId, token, t, displayName, avatarU
   // Inline active room in public lobby
 
   return <section className={`screen public-lobby-screen ludo-lobby-screen lobby-game-${gameId}`}>
-    <header className="public-lobby-header compact-header"><button className="back-button market-back-button" type="button" onClick={onExit}>← {t('home')}</button><span className={`market-connection ${connection}`}><i/>{connection === 'connected' ? t('marketConnected') : connection === 'connecting' ? t('marketConnecting') : t('marketOffline')}</span></header>
+    <header className="public-lobby-header compact-header"><button className="back-button market-back-button" type="button" onClick={onExit}>← {t('home')}</button><button className={`market-practice-toggle${practice ? ' selected' : ''}`} type="button" aria-pressed={practice} onClick={() => { setPractice((value) => !value); setActiveRoom(null); setMessage(''); }}>{practice ? t('lobbyRegular') : t('lobbyPractice')}</button><span className={`market-connection ${connection}`}><i/>{connection === 'connected' ? t('marketConnected') : connection === 'connecting' ? t('marketConnecting') : t('marketOffline')}</span></header>
     
     {!token && <div className="market-signin-hint" role="status">{t('marketTelegramRequired')}</div>}
     <div className="lobby-split-panels">
@@ -423,26 +425,28 @@ export default function PublicRoomLobby({ gameId, token, t, displayName, avatarU
               <button className="market-join-button" disabled={busy || !token} onClick={() => void resume()}>{busy ? '…' : t('marketResumeMatch')}</button>
             </div>
           </article>}
-          {loading ? <p className="market-loading-text">{t('marketLoading')}</p> : rooms.filter((r) => r.id !== activeRoom?.id).map((room) => <RoomCard key={room.id} room={room} now={clockNow} busy={busy} canJoin={Boolean(token)} onJoin={() => { setMessage(''); void join(room); }} t={t}/>)}
+          {loading ? <p className="market-loading-text">{t('marketLoading')}</p> : rooms.filter((r) => r.id !== activeRoom?.id && (!practice || entry === 0 || r.entryCredits === entry)).map((room) => <RoomCard key={room.id} room={room} now={clockNow} busy={busy} canJoin={Boolean(token)} onJoin={() => { setMessage(''); void join(room); }} t={t}/>)}
         </div>}
       </div>
       <div className="market-create-panel">
-        <div className="market-form-heading"><div><h2>{t('marketCreateRoom')}</h2></div><span className="market-capacity">2 {t('marketPlayersRequired')}</span></div>
-        {isLudo && <fieldset className="market-option-field"><legend>{t('marketCrownOptions')}</legend><div className="market-crown-options">{([1, 2, 4] as const).map((count) => <button key={count} type="button" aria-pressed={crownTarget === count} className={crownTarget === count ? 'selected' : ''} onClick={() => setCrownTarget(count)}><span>{Array.from({ length: count }, (_, index) => <i key={index}>♛</i>)}</span><small>{t('marketPawnCount').replace('{count}', String(count))}</small></button>)}</div></fieldset>}
-        <div className="market-option-heading"><strong>{t('marketEntryAmount')}</strong><small>{t('marketDemoCredits')}</small></div>
-        <div className="market-entry-options ludo-entry-options"><button type="button" aria-pressed={entry === 0} className={entry === 0 ? 'selected' : ''} onClick={() => setEntry(0)}><strong>{t('marketFree')}</strong></button>{STANDARD_PAID_AMOUNTS.map((value) => <button key={value} type="button" aria-pressed={entry === value} className={entry === value ? 'selected' : ''} onClick={() => setEntry(value)} disabled={Boolean(token && balance !== null && value > balance)}><strong>{value}</strong></button>)}</div>
-        {isLudo && <fieldset className="market-color-field ludo-color-circles"><legend>{t('marketColor')}</legend><button type="button" aria-label={t('marketYellowVsRed')} aria-pressed={player0Color === 'yellow'} className={`color-choice-yellow ${player0Color === 'yellow' ? 'selected' : ''}`} onClick={() => setPlayer0Color('yellow')}><i className="color-token yellow-token"/><b>VS</b><i className="color-token red-token"/></button><button type="button" aria-label={`${t('marketBlue')} vs ${t('marketGreen')}`} aria-pressed={player0Color === 'blue'} className={`color-choice-blue ${player0Color === 'blue' ? 'selected' : ''}`} onClick={() => setPlayer0Color('blue')}><i className="color-token blue-token"/><b>VS</b><i className="color-token green-token"/></button></fieldset>}
-        
-        {entry !== 0 && insufficient && <p className="market-message" role="alert">{t('marketLowBalance')}</p>}
+        <div className="market-form-heading"><div><h2>{practice ? t('practiceAutoTitle') : t('marketCreateRoom')}</h2></div><span className="market-capacity">2 {t('marketPlayersRequired')}</span></div>
+        {!practice && isLudo && <fieldset className="market-option-field"><legend>{t('marketCrownOptions')}</legend><div className="market-crown-options">{([1, 2, 4] as const).map((count) => <button key={count} type="button" aria-pressed={crownTarget === count} className={crownTarget === count ? 'selected' : ''} onClick={() => setCrownTarget(count)}><span>{Array.from({ length: count }, (_, index) => <i key={index}>♛</i>)}</span><small>{t('marketPawnCount').replace('{count}', String(count))}</small></button>)}</div></fieldset>}
+        <div className="market-option-heading"><strong>{t('marketEntryAmount')}</strong><small>{practice ? t('practiceSimulatedStakes') : t('marketDemoCredits')}</small></div>
+        <div className="market-entry-options ludo-entry-options">{practice ? [30, 50, 100].map((value) => <button key={value} type="button" aria-pressed={entry === value} className={entry === value ? 'selected' : ''} onClick={() => setEntry(entry === value ? 0 : value)} title={t('practiceSimulatedStakes')}><strong>{value}</strong></button>) : <><button type="button" aria-pressed={entry === 0} className={entry === 0 ? 'selected' : ''} onClick={() => setEntry(0)}><strong>{t('marketFree')}</strong></button>{STANDARD_PAID_AMOUNTS.map((value) => <button key={value} type="button" aria-pressed={entry === value} className={entry === value ? 'selected' : ''} onClick={() => setEntry(value)} disabled={Boolean(token && balance !== null && value > balance)}><strong>{value}</strong></button>)}</>}</div>
+        {!practice && isLudo && <fieldset className="market-color-field ludo-color-circles"><legend>{t('marketColor')}</legend><button type="button" aria-label={t('marketYellowVsRed')} aria-pressed={player0Color === 'yellow'} className={`color-choice-yellow ${player0Color === 'yellow' ? 'selected' : ''}`} onClick={() => setPlayer0Color('yellow')}><i className="color-token yellow-token"/><b>VS</b><i className="color-token red-token"/></button><button type="button" aria-label={`${t('marketBlue')} vs ${t('marketGreen')}`} aria-pressed={player0Color === 'blue'} className={`color-choice-blue ${player0Color === 'blue' ? 'selected' : ''}`} onClick={() => setPlayer0Color('blue')}><i className="color-token blue-token"/><b>VS</b><i className="color-token green-token"/></button></fieldset>}
+        {practice && <p className="market-message">{t('practiceAutoCopy')}</p>}
+        {!practice && entry !== 0 && insufficient && <p className="market-message" role="alert">{t('marketLowBalance')}</p>}
         {message && <p className="market-message" role="alert">{message}</p>}
-        <button className="primary-button wide market-create-button" disabled={createDisabled} onClick={() => void create()}>
-          {entry === 0
-            ? `${t('marketStartFreePractice')} · ${t('marketFree')}`
-            : busy
-              ? t('marketCreating')
-              : activeRoom && ['WAITING', 'FULL', 'STARTING'].includes(activeRoom.status)
-                ? `⏳ ${t('marketWaiting')}`
-                : `${t('marketCreateAction')} · ${amount} ${t('etb')}`}
+        <button className="primary-button wide market-create-button" disabled={practice ? refreshing : createDisabled} onClick={() => { if (practice) { setRefreshing(true); void loadRooms().finally(() => setRefreshing(false)); } else void create(); }}>
+          {practice
+            ? refreshing ? t('marketRefresh') : t('practiceRefresh')
+            : entry === 0
+              ? `${t('marketStartFreePractice')} · ${t('marketFree')}`
+              : busy
+                ? t('marketCreating')
+                : activeRoom && ['WAITING', 'FULL', 'STARTING'].includes(activeRoom.status)
+                  ? `⏳ ${t('marketWaiting')}`
+                  : `${t('marketCreateAction')} · ${amount} ${t('etb')}`}
           <span>↗</span>
         </button>
       </div>
@@ -521,7 +525,7 @@ function RoomCard({ room, now, busy, canJoin, onJoin, t }: { room: MarketplaceRo
   const target = room.options.crownTarget === 1 || room.options.crownTarget === 2 || room.options.crownTarget === 4 ? room.options.crownTarget : 4;
   const pair = room.options.player0Color === 'blue' ? `${t('marketBlue')} vs ${t('marketGreen')}` : room.options.player0Color === 'green' ? t('marketGreenVsBlue') : t('marketYellowVsRed');
   return <article className="public-room-card">
-    <div className="market-room-primary"><span className="market-avatar"><PlayerAvatar src={room.creatorAvatarUrl} fallback={room.creatorAvatar} /></span><div className="market-room-player"><strong>{room.creatorName}</strong><small>{room.gameId === 'ludo' ? <><span aria-hidden="true">♛</span> {target} · {pair}</> : gameMode(room.gameId)}</small></div><div className="market-room-stake"><strong>{room.entryCredits === 0 ? t('marketFree') : formatCredits(room.entryCredits)}</strong><small>{room.entryCredits === 0 ? t('marketNoEntry') : t('marketDemoCredits')}</small></div><div className="market-room-time"><strong>{formatTimeLeft(seconds)}</strong><small>{t('marketTimeLeft')}</small></div><button className="market-join-button" disabled={busy || !canJoin} onClick={onJoin}>{canJoin ? t('joinRoom') : t('marketTelegramRequired')}</button></div>
+    <div className="market-room-primary"><span className="market-avatar"><PlayerAvatar src={room.creatorAvatarUrl} fallback={room.creatorAvatar} /></span><div className="market-room-player"><strong>{room.creatorName}{room.isPractice && <span className="practice-badge">{t('practiceBotLabel')}</span>}</strong><small>{room.isPractice ? t('practiceRoomCopy') : room.gameId === 'ludo' ? <><span aria-hidden="true">♛</span> {target} · {pair}</> : gameMode(room.gameId)}</small></div><div className="market-room-stake"><strong>{room.entryCredits === 0 ? t('marketFree') : formatCredits(room.entryCredits)}</strong><small>{room.isPractice ? t('practiceSimulatedStakes') : room.entryCredits === 0 ? t('marketNoEntry') : t('marketDemoCredits')}</small></div><div className="market-room-time"><strong>{formatTimeLeft(seconds)}</strong><small>{t('marketTimeLeft')}</small></div><button className="market-join-button" disabled={busy || !canJoin} onClick={onJoin}>{canJoin ? t('joinRoom') : t('marketTelegramRequired')}</button></div>
     <div className="market-room-details"><span>#{room.code}</span><span>{gameTitle(room.gameId)} · {room.mode}</span><span>{room.playerCount}/{room.capacity} {t('marketPlayersRequired')}</span></div>
   </article>;
 }
@@ -670,7 +674,7 @@ function WaitingRoom({
                 <span className="baron-avatar"><PlayerAvatar src={opponent.avatarUrl} fallback={opponent.avatar || ((opponent.name?.trim()[0] || 'P').toUpperCase())} /></span>
                 <span className="baron-challenger-tag">CHALLENGER</span>
               </div>
-              <strong className="baron-fighter-name">{opponent.name}</strong>
+              <strong className="baron-fighter-name">{opponent.name}{room.isPractice && <span className="practice-badge">{t('practiceBotLabel')}</span>}</strong>
               <span className="baron-ready-pill ready">✓ READY</span>
               <div className="baron-fighter-stake">
                 <small>{t('marketPerPlayer')}</small>

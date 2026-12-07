@@ -18,6 +18,8 @@ export type CheckersSnapshot = {
   matchId: string | null;
   terminal: CheckersTerminal;
   drawOfferBy: number | null;
+  isPractice?: boolean;
+  botId?: number | null;
   publicRoom?: { id: string; entryCredits: number; payoutCredits?: number; options: Record<string, unknown> };
 };
 
@@ -297,7 +299,7 @@ export function CheckersRoom({ snapshot, room, connection, error, t, send, onRec
   // The viewer always sits at the bottom of the board, so the seats swap places for seat 1.
   const topSeat = seat === 1 ? 0 : 1;
   const bottomSeat = topSeat === 0 ? 1 : 0;
-  const playerInfo = (index: number): CheckersPlayerInfo | undefined => snapshot?.players[index] ? { id: snapshot.players[index].id, name: snapshot.players[index].name, online: snapshot.players[index].online } : undefined;
+  const playerInfo = (index: number): CheckersPlayerInfo | undefined => snapshot?.players[index] ? { id: snapshot.players[index].id, name: snapshot.players[index].name, online: snapshot.players[index].online, bot: Boolean(snapshot.isPractice && snapshot.botId === snapshot.players[index].id) } : undefined;
   const topPlayer = playerInfo(topSeat);
   const bottomPlayer = playerInfo(bottomSeat);
   const countFor = (index: number) => index === 0 ? ivory : graphite;

@@ -19,7 +19,7 @@ type Props = { t: Translator; token: string | null };
 type RoomPlayer = { id: number; name: string; mark: 'X' | 'O' | null; online: boolean };
 type PokerPublic = ReturnType<typeof viewPoker>;
 type RoomGame = XOState | LudoState | CheckersState | PokerPublic;
-type RoomSnapshot = { type: 'state'; code: string; gameId: GameId; status: 'waiting'|'active'|'finished'|'cancelled'; players: RoomPlayer[]; game: RoomGame; you: 'X'|'O'|null; seat: number; matchId?: string | null; terminal?: { winner: number | 'draw'; reason: 'resign' | 'draw' | 'timeout' } | null; drawOfferBy?: number | null; turnDeadline?: number | null; serverTime?: number; publicRoom?: { id: string; entryCredits: number; payoutCredits?: number; options: Record<string, unknown> } };
+type RoomSnapshot = { type: 'state'; code: string; gameId: GameId; status: 'waiting'|'active'|'finished'|'cancelled'; players: RoomPlayer[]; game: RoomGame; you: 'X'|'O'|null; seat: number; matchId?: string | null; terminal?: { winner: number | 'draw'; reason: 'resign' | 'draw' | 'timeout' } | null; drawOfferBy?: number | null; turnDeadline?: number | null; serverTime?: number; isPractice?: boolean; botId?: number | null; publicRoom?: { id: string; entryCredits: number; payoutCredits?: number; options: Record<string, unknown> } };
 type ApiResult = { code?: string; ticket?: string; gameId?: GameId; error?: string };
 
 export function OnlineMatches({ t, token, onRoom, onJoiningChange, onNotice }: Props & { onRoom: (room: RoomConfig) => void; onJoiningChange: (joining: boolean) => void; onNotice: (message: string) => void }) {
@@ -191,6 +191,8 @@ export function OnlineRoom({ room, token, t, onExit }: Props & { room: RoomConfi
       matchId: snapshot.matchId ?? null,
       terminal: snapshot.terminal ?? null,
       drawOfferBy: snapshot.drawOfferBy ?? null,
+      isPractice: snapshot.isPractice === true,
+      botId: snapshot.botId ?? null,
       publicRoom: snapshot.publicRoom,
     } : null;
     return <>
@@ -219,13 +221,13 @@ export function OnlineRoom({ room, token, t, onExit }: Props & { room: RoomConfi
         </div>
       </header>
       <div className="ludo-match-header">
-        <LudoPlayerPanel player={snapshot.players[firstSeat]} seat={firstSeat} color={colorAt(firstSeat)} crownTarget={state.crownTarget ?? 4} active={state.turn === firstSeat && snapshot.status === 'active' && state.winner === null} own={snapshot.seat === firstSeat} finished={state.tokens[firstSeat].filter((position) => position === LUDO_HOME).length} t={t}/>
+        <LudoPlayerPanel player={snapshot.players[firstSeat]} seat={firstSeat} color={colorAt(firstSeat)} crownTarget={state.crownTarget ?? 4} active={state.turn === firstSeat && snapshot.status === 'active' && state.winner === null} own={snapshot.seat === firstSeat} bot={Boolean(snapshot.isPractice && snapshot.players[firstSeat]?.id === snapshot.botId)} finished={state.tokens[firstSeat].filter((position) => position === LUDO_HOME).length} t={t}/>
         <div className="ludo-bet-card">
           <span className="ludo-bet-label">{roomMeta.entryCredits ? t('marketEntryAmount') : 'Mode'}</span>
           <strong className="ludo-bet-amount">{betText}</strong>
           <span className="ludo-bet-timer">◷ {turnSeconds}s</span>
         </div>
-        <LudoPlayerPanel player={snapshot.players[secondSeat]} seat={secondSeat} color={colorAt(secondSeat)} crownTarget={state.crownTarget ?? 4} active={state.turn === secondSeat && snapshot.status === 'active' && state.winner === null} own={snapshot.seat === secondSeat} finished={state.tokens[secondSeat].filter((position) => position === LUDO_HOME).length} t={t}/>
+        <LudoPlayerPanel player={snapshot.players[secondSeat]} seat={secondSeat} color={colorAt(secondSeat)} crownTarget={state.crownTarget ?? 4} active={state.turn === secondSeat && snapshot.status === 'active' && state.winner === null} own={snapshot.seat === secondSeat} bot={Boolean(snapshot.isPractice && snapshot.players[secondSeat]?.id === snapshot.botId)} finished={state.tokens[secondSeat].filter((position) => position === LUDO_HOME).length} t={t}/>
       </div>
       <div className="ludo-board-stage">
         {snapshot.status === 'active' ? <OnlineLudo game={state} seat={snapshot.seat} playerZeroColor={playerZeroColor} notice={notice} t={t} send={send}/> : <div className="ludo-game-preparing" role="status">{t('marketPreparingGame')}</div>}
@@ -251,7 +253,7 @@ export function OnlineRoom({ room, token, t, onExit }: Props & { room: RoomConfi
     <div className="practice-heading"><div><span className="eyebrow">{t('onlineMatches')} · {gameTitle(room.gameId)}</span><h1>{waitingForOpponent ? t('roomCodeLabel') : gameTitle(room.gameId)}</h1></div><span className={`connection-pill ${connection}`}><i/>{connection === 'connected' ? t('onlineConnected') : connection === 'connecting' ? t('onlineConnecting') : t('onlineDisconnected')}</span></div>
     {waitingForOpponent && <div className="room-code-card"><strong>{room.code}</strong><div><button className="secondary-button" onClick={() => void copy()}>{t('copyCode')}</button><button className="primary-button" onClick={() => void share()}>{t('shareInvite')}</button></div></div>}
     {waitingForOpponent && <p className="practice-note">{t('freeRoomNotice')}</p>}
-    {snapshot && <div className="room-seats">{snapshot.players.map((player, index) => <div className="room-seat" key={player.id}><span className={`xo-seat-avatar ${player.mark === 'X' || (player.mark === null && index === 0) ? 'x-seat' : 'o-seat'}`}><PlayerAvatar src={player.id ? `/api/avatar/${player.id}` : undefined} fallback={(player.name.trim()[0] || 'P').toUpperCase()} /></span><span><strong>{player.name}</strong><small>{player.mark ? `${player.mark === snapshot.you ? t('you') : t('opponent')} · ${player.mark}` : player.id === snapshot.players[snapshot.seat]?.id ? t('you') : t('opponent')}</small></span><b>{player.mark || (player.online ? '●' : '·')}</b></div>)}{snapshot.status === 'waiting' && snapshot.players.length < 2 && <div className="room-seat waiting-seat"><span className="seat-placeholder">＋</span><span><strong>{t('waitingForPlayer')}</strong><small>{t('shareInvite')}</small></span></div>}</div>}
+    {snapshot && <div className="room-seats">{snapshot.players.map((player, index) => <div className="room-seat" key={player.id}><span className={`xo-seat-avatar ${player.mark === 'X' || (player.mark === null && index === 0) ? 'x-seat' : 'o-seat'}`}><PlayerAvatar src={player.id ? `/api/avatar/${player.id}` : undefined} fallback={(player.name.trim()[0] || 'P').toUpperCase()} /></span><span><strong>{player.name}{snapshot.isPractice && player.id === snapshot.botId && <span className="practice-badge">{t('practiceBotLabel')}</span>}</strong><small>{player.mark ? `${player.mark === snapshot.you ? t('you') : t('opponent')} · ${player.mark}` : player.id === snapshot.players[snapshot.seat]?.id ? t('you') : t('opponent')}</small></span><b>{player.mark || (player.online ? '●' : '·')}</b></div>)}{snapshot.status === 'waiting' && snapshot.players.length < 2 && <div className="room-seat waiting-seat"><span className="seat-placeholder">＋</span><span><strong>{t('waitingForPlayer')}</strong><small>{t('shareInvite')}</small></span></div>}</div>}
     {snapshot?.status === 'active' && <>
       <div className="online-game-status" aria-live="polite">{statusText}{snapshot.gameId === 'ludo' && <span className="ludo-turn-clock">◷ {turnSeconds}s</span>}</div>
       {snapshot.gameId === 'xo' && <XOBoard game={snapshot.game as XOState} enabled={isMyTurn(snapshot)} winning={winning} onMove={(index) => send({ type: 'move', index })} />}
@@ -327,20 +329,20 @@ function OnlineLudo({ game, seat, playerZeroColor, notice, t, send }: { game: Lu
   </>;
 }
 
-function LudoPlayerPanel({ player, seat, color, crownTarget, active, own, finished, t }: { player?: RoomPlayer; seat: number; color: LudoBoardColor; crownTarget: number; active: boolean; own: boolean; finished: number; t: Translator }) {
+function LudoPlayerPanel({ player, seat, color, crownTarget, active, own, bot, finished, t }: { player?: RoomPlayer; seat: number; color: LudoBoardColor; crownTarget: number; active: boolean; own: boolean; bot: boolean; finished: number; t: Translator }) {
   const name = player?.name || t('marketPlayer');
   const fallback = player?.name?.trim().slice(0, 1).toUpperCase() || (seat === 0 ? '1' : '2');
   return <article className={`ludo-player-panel ${color} ${active ? 'turn-active' : ''}`}>
     <div className="ludo-player-top">
       <span className={`ludo-player-avatar ${color}`}>
-        <PlayerAvatar src={player?.id ? `/api/avatar/${player.id}` : undefined} fallback={fallback} />
+        {bot ? <span className="practice-bot-avatar">✦</span> : <PlayerAvatar src={player?.id ? `/api/avatar/${player.id}` : undefined} fallback={fallback} />}
       </span>
       <div className="ludo-player-copy">
-        <strong>{name}{own ? ` · ${t('marketYou')}` : ''}</strong>
-        <small><i className={`player-online-dot ${player?.online ? 'online' : ''}`}/>{player?.online ? t('onlineConnected') : t('marketConnecting')} · {finished}/{crownTarget}</small>
+        <strong>{name}{bot && <span className="practice-badge">{t('practiceBotLabel')}</span>}{own ? ` · ${t('marketYou')}` : ''}</strong>
+        <small><i className={`player-online-dot ${player?.online ? 'online' : ''}`}/>{bot ? t('practiceBotLabel') : player?.online ? t('onlineConnected') : t('marketConnecting')} · {finished}/{crownTarget}</small>
       </div>
     </div>
-    <span className={`ludo-turn-label ${active ? 'visible' : ''}`}>{active ? t('yourTurn') : t('marketWaiting')}</span>
+    <span className={`ludo-turn-label ${active ? 'visible' : ''}`}>{active ? (own ? t('yourTurn') : bot ? t('botTurn') : t('marketWaiting')) : t('marketWaiting')}</span>
   </article>;
 }
 

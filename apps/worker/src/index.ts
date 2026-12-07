@@ -14,6 +14,7 @@ import { answerDepositCallback, depositDecisionText, editDepositMessage, notifyM
 import { normalizeReference } from './receipt-parser';
 import { CONTENT_KINDS, contentView, parseContentInput, type ContentKind, type ContentRow } from './content';
 import { STAFF_PERMISSIONS, loadStaffActor, normalizeStaffPermissions, parseStaffPermissions, staffHasPermission, staffIsAdmin, type StaffActor } from './staff';
+import { choosePracticeAction, type PracticeAction } from './practice-bots';
 export { moneyActivationRecorded } from './activation';
 
 interface Env {
@@ -53,7 +54,8 @@ type RoomGame = 'xo' | 'ludo' | 'checkers' | 'poker';
 type RoomState = XOState | LudoState | CheckersState | PokerState;
 type RoomPlayer = { id: number; name: string; mark: Mark | null; online: boolean };
 type RoomTerminal = { winner: number | 'draw'; reason: 'resign' | 'draw' | 'timeout' };
-type StoredRoom = { code: string; gameId: RoomGame; hostId: number; status: 'waiting' | 'active' | 'finished' | 'cancelled'; players: RoomPlayer[]; game: RoomState; matchId: string | null; sequence: number; expiresAt: number; publicRoomId?: string; publicRoomOptions?: Record<string, unknown>; entryCredits?: number; terminal?: RoomTerminal; drawOfferBy?: number; turnDeadline?: number; timeoutRecorded?: boolean; reconnectDeadline?: number };
+type BotProfile = { id: number; name: string; skill: number; delayMinMs: number; delayMaxMs: number };
+type StoredRoom = { code: string; gameId: RoomGame; hostId: number; status: 'waiting' | 'active' | 'finished' | 'cancelled'; players: RoomPlayer[]; game: RoomState; matchId: string | null; sequence: number; expiresAt: number; publicRoomId?: string; publicRoomOptions?: Record<string, unknown>; entryCredits?: number; terminal?: RoomTerminal; drawOfferBy?: number; turnDeadline?: number; timeoutRecorded?: boolean; reconnectDeadline?: number; isPractice?: boolean; botId?: number; botProfile?: BotProfile; botTurnAt?: number };
 type RoomTicket = { userId: number; displayName: string; code: string; expiresAt: number };
 
 const securityHeaders = {
@@ -497,8 +499,9 @@ async function handlePublicMarketplace(request: Request, env: Env, ctx?: Executi
   if (url.pathname === '/api/public-rooms/counts' && request.method === 'GET') return publicMarketplace(env).fetch('https://market/counts');
   if (url.pathname === '/api/public-rooms' && request.method === 'GET') {
     const gameId = url.searchParams.get('gameId') || '';
+    const practice = url.searchParams.get('practice') === '1' ? '&practice=1' : '';
     if (gameId && (!isMarketplaceGame(gameId) || gameId === 'poker')) return json({ error: 'Game filter is invalid.' }, 400);
-    return publicMarketplace(env).fetch(`https://market/list?gameId=${encodeURIComponent(gameId)}`);
+    return publicMarketplace(env).fetch(`https://market/list?gameId=${encodeURIComponent(gameId)}${practice}`);
   }
   if (url.pathname === '/api/public-rooms/notifications') {
     if (!sameOrigin(request)) return json({ error: 'Origin rejected' }, 403);
@@ -589,6 +592,17 @@ async function handlePublicMarketplace(request: Request, env: Env, ctx?: Executi
       if (!displayName) return json({ error: 'Player account is unavailable.' }, 401);
       return json({ ...session, ticket: await issueRoomTicket(userId, displayName, code, env.SESSION_SECRET || '') });
     }
+  }
+  if (url.pathname === '/api/admin/practice-bots') {
+    const adminId = await superAdmin(request, env);
+    if (adminId instanceof Response) return adminId;
+    if (request.method === 'GET') return publicMarketplace(env).fetch('https://market/admin/practice-bots', { headers: { 'X-Market-Admin': String(adminId) } });
+    if (request.method === 'PUT') {
+      const body = await request.json().catch(() => null);
+      if (!body) return json({ error: 'Practice opponent settings are invalid.' }, 400);
+      return publicMarketplace(env).fetch('https://market/admin/practice-bots', { method: 'PUT', headers: { 'content-type': 'application/json', 'X-Market-Admin': String(adminId) }, body: JSON.stringify(body) });
+    }
+    return json({ error: 'Practice opponent route not found.' }, 404);
   }
   if (url.pathname.startsWith('/api/admin/public-rooms')) {
     const adminId = await superAdmin(request, env);
@@ -3023,7 +3037,8 @@ async function handleRequest(request: Request, env: Env, ctx?: ExecutionContext)
       if (eligibilityError) return json({ error: eligibilityError }, 403);
       headers.set('X-Market-User', String(ticket.userId));
     }
-    const marketRequest = new Request(`https://market/connect?gameId=${encodeURIComponent(gameId)}`, { method: 'GET', headers });
+    const practice = url.searchParams.get('practice') === '1' ? '&practice=1' : '';
+    const marketRequest = new Request(`https://market/connect?gameId=${encodeURIComponent(gameId)}${practice}`, { method: 'GET', headers });
     return publicMarketplace(env).fetch(marketRequest);
   }
   if (url.pathname === '/ws/public-rooms/counts' && request.method === 'GET') {
@@ -3064,14 +3079,20 @@ export class GameRoom {
     if (path === '/create' && request.method === 'POST') {
       const existing = await this.state.storage.get<StoredRoom>('room');
       if (existing) return json({ error: 'Room code is already in use.' }, 409);
-      let input: { code?: unknown; gameId?: unknown; userId?: unknown; displayName?: unknown; expiresAt?: unknown; publicRoomId?: unknown; publicRoomOptions?: unknown; entryCredits?: unknown };
+      let input: { code?: unknown; gameId?: unknown; userId?: unknown; displayName?: unknown; expiresAt?: unknown; publicRoomId?: unknown; publicRoomOptions?: unknown; entryCredits?: unknown; isPractice?: unknown; botId?: unknown; botProfile?: unknown };
       try { input = await request.json() as typeof input; } catch { return json({ error: 'Invalid room request.' }, 400); }
       if (typeof input.code !== 'string' || (input.gameId !== 'xo' && input.gameId !== 'ludo' && input.gameId !== 'checkers' && input.gameId !== 'poker') || !Number.isSafeInteger(input.userId) || typeof input.displayName !== 'string' || !Number.isSafeInteger(input.expiresAt)) return json({ error: 'Invalid room request.' }, 400);
       const publicRoomOptions = input.publicRoomOptions && typeof input.publicRoomOptions === 'object' ? input.publicRoomOptions as Record<string, unknown> : undefined;
-      const room: StoredRoom = { code: input.code, gameId: input.gameId, hostId: input.userId as number, status: 'waiting', players: [{ id: input.userId as number, name: input.displayName.slice(0, 32), mark: null, online: false }], game: createGame(input.gameId, publicRoomOptions), matchId: null, sequence: 0, expiresAt: input.expiresAt as number,
+      const rawProfile = input.botProfile && typeof input.botProfile === 'object' ? input.botProfile as Record<string, unknown> : null;
+      const botProfile: BotProfile | undefined = rawProfile && Number.isSafeInteger(rawProfile.id) && typeof rawProfile.name === 'string' && Number.isSafeInteger(rawProfile.skill) && Number.isSafeInteger(rawProfile.delayMinMs) && Number.isSafeInteger(rawProfile.delayMaxMs)
+        ? { id: rawProfile.id as number, name: (rawProfile.name as string).slice(0, 32), skill: Math.max(0, Math.min(100, rawProfile.skill as number)), delayMinMs: rawProfile.delayMinMs as number, delayMaxMs: rawProfile.delayMaxMs as number }
+        : undefined;
+      const isPractice = input.isPractice === true && Number.isSafeInteger(input.botId) && (input.botId as number) > 0 && Boolean(botProfile);
+      const room: StoredRoom = { code: input.code, gameId: input.gameId, hostId: input.userId as number, status: 'waiting', players: [{ id: input.userId as number, name: input.displayName.slice(0, 32), mark: null, online: isPractice }], game: createGame(input.gameId, publicRoomOptions), matchId: null, sequence: 0, expiresAt: input.expiresAt as number,
         ...(typeof input.publicRoomId === 'string' ? { publicRoomId: input.publicRoomId } : {}),
         ...(publicRoomOptions ? { publicRoomOptions } : {}),
-        ...(Number.isSafeInteger(input.entryCredits) ? { entryCredits: input.entryCredits as number } : {}) };
+        ...(Number.isSafeInteger(input.entryCredits) ? { entryCredits: input.entryCredits as number } : {}),
+        ...(isPractice ? { isPractice: true, botId: input.botId as number, botProfile } : {}) };
       await this.state.storage.put('room', room);
       await this.state.storage.setAlarm(room.expiresAt);
       return json({ ok: true });
@@ -3179,6 +3200,7 @@ export class GameRoom {
     }
     await this.scheduleRoomAlarm(room);
     this.broadcast(room);
+    await this.scheduleBotTurn(room);
   }
 
   async webSocketClose(socket: WebSocket): Promise<void> { await this.disconnect(socket); }
@@ -3195,6 +3217,10 @@ export class GameRoom {
       await this.state.storage.put('room', room);
       await this.env.DB.prepare("UPDATE game_rooms SET status = 'cancelled' WHERE id = ? AND status = 'waiting'").bind(room.code).run();
       this.broadcast(room);
+      return;
+    }
+    if (room.status === 'active' && room.isPractice && room.botTurnAt && room.botTurnAt <= Date.now() && !room.terminal) {
+      await this.playBotTurn(room);
       return;
     }
     if (room.status === 'active' && room.gameId === 'ludo' && room.turnDeadline && room.turnDeadline <= Date.now() && !room.terminal) {
@@ -3223,6 +3249,82 @@ export class GameRoom {
     await this.scheduleRoomAlarm(room);
   }
 
+  private botSeat(room: StoredRoom): number {
+    if (!room.botId) return -1;
+    return room.players.findIndex((player) => player.id === room.botId);
+  }
+
+  private async scheduleBotTurn(room: StoredRoom): Promise<void> {
+    if (!room.isPractice || room.status !== 'active' || room.terminal) return;
+    const seat = this.botSeat(room);
+    if (seat < 0 || gameTurn(room) !== seat) { room.botTurnAt = undefined; return; }
+    if (room.botTurnAt && room.botTurnAt > Date.now()) return;
+    const profile = room.botProfile;
+    const minimum = profile?.delayMinMs ?? 6000;
+    const maximum = Math.max(minimum, profile?.delayMaxMs ?? 9000);
+    room.botTurnAt = Date.now() + secureInt(minimum, maximum);
+    await this.state.storage.put('room', room);
+    await this.scheduleRoomAlarm(room);
+  }
+
+  private async playBotTurn(room: StoredRoom): Promise<boolean> {
+    if (!room.isPractice || room.status !== 'active' || room.terminal) return false;
+    const seat = this.botSeat(room);
+    if (seat < 0 || gameTurn(room) !== seat || !room.botId) { room.botTurnAt = undefined; return false; }
+    if (room.botTurnAt && room.botTurnAt > Date.now()) { await this.scheduleRoomAlarm(room); return false; }
+    const action = choosePracticeAction(room.gameId as 'ludo' | 'checkers' | 'xo', room.game, seat as 0 | 1, room.botProfile?.skill ?? 40);
+    if (!action) { room.botTurnAt = undefined; await this.state.storage.put('room', room); return false; }
+    const turnBefore = gameTurn(room);
+    const previous = { game: room.game, status: room.status, terminal: room.terminal, turnDeadline: room.turnDeadline, timeoutRecorded: room.timeoutRecorded, sequence: room.sequence, botTurnAt: room.botTurnAt };
+    try {
+      room.game = this.applyBotAction(room, action);
+      room.botTurnAt = undefined;
+      room.sequence++;
+      const completion = gameComplete(room);
+      if (completion.done) room.status = 'finished';
+      if (room.status === 'finished') {
+        room.turnDeadline = undefined;
+        room.reconnectDeadline = undefined;
+      } else if (room.gameId === 'ludo' && (gameTurn(room) !== turnBefore || !room.turnDeadline)) {
+        this.startTurnClock(room);
+      } else if (room.gameId === 'ludo' && room.turnDeadline) {
+        room.turnDeadline = Date.now() + LUDO_TURN_MS;
+        room.timeoutRecorded = undefined;
+      }
+      await this.recordMove(room, room.botId, { type: 'bot-move', action }, completion.winner);
+      await this.state.storage.put('room', room);
+      await this.scheduleRoomAlarm(room);
+      this.broadcast(room);
+      if (room.status !== 'finished') await this.scheduleBotTurn(room);
+      return true;
+    } catch {
+      room.game = previous.game;
+      room.status = previous.status;
+      room.terminal = previous.terminal;
+      room.turnDeadline = previous.turnDeadline;
+      room.timeoutRecorded = previous.timeoutRecorded;
+      room.sequence = previous.sequence;
+      room.botTurnAt = previous.botTurnAt;
+      await this.state.storage.setAlarm(Date.now() + 5_000);
+      return false;
+    }
+  }
+
+  private applyBotAction(room: StoredRoom, action: PracticeAction): RoomState {
+    if (room.gameId === 'ludo') {
+      if (action.type === 'roll') return rollLudo(room.game as LudoState, secureInt(1, 6));
+      if ('token' in action) return moveLudo(room.game as LudoState, action.token);
+    }
+    if (room.gameId === 'checkers' && action.type === 'move' && 'from' in action && 'to' in action) {
+      return applyCheckerMove(room.game as CheckersState, action.from, action.to);
+    }
+    if (room.gameId === 'xo' && action.type === 'move' && 'index' in action) {
+      const player = room.players.find((entry) => entry.id === room.botId)?.mark;
+      if (player) return applyXO(room.game as XOState, player, action.index);
+    }
+    throw new Error('Practice bot move is not allowed.');
+  }
+
   private startTurnClock(room: StoredRoom): void {
     room.turnDeadline = Date.now() + LUDO_TURN_MS;
     room.timeoutRecorded = undefined;
@@ -3238,6 +3340,7 @@ export class GameRoom {
     if (room.status === 'waiting') deadlines.push(room.expiresAt);
     if (room.status === 'active') {
       if (room.gameId === 'ludo' && room.turnDeadline) deadlines.push(room.turnDeadline);
+      if (room.isPractice && room.botTurnAt && gameTurn(room) === this.botSeat(room)) deadlines.push(room.botTurnAt);
       if (room.players.some((player) => !player.online)) deadlines.push(room.reconnectDeadline ?? now + RECONNECT_GRACE_MS);
     }
     if (!deadlines.length) {
@@ -3293,10 +3396,12 @@ export class GameRoom {
     if (existing) return json({ mark: existing.mark, status: room.status });
     if (room.status !== 'waiting' || room.players.length >= 2) return json({ error: 'Room is already full.' }, 409);
     if (room.hostId === userId) return json({ error: 'Join from the other player’s account.' }, 409);
-    const hostMark: Mark = secureInt(0, 1) ? 'X' : 'O';
+    const hostMark: Mark = room.isPractice ? 'O' : secureInt(0, 1) ? 'X' : 'O';
     room.players[0].mark = room.gameId === 'xo' ? hostMark : null;
     room.players.push({ id: userId, name: (input.displayName as string).slice(0, 32), mark: room.gameId === 'xo' ? (hostMark === 'X' ? 'O' : 'X') : null, online: false });
     room.game = room.gameId === 'xo' ? initXO(room.players.find((player) => player.mark === 'X')?.mark || 'X') : createGame(room.gameId, room.publicRoomOptions);
+    if (room.isPractice && room.gameId === 'checkers') room.game = { ...(room.game as CheckersState), turn: 0 };
+    if (room.isPractice) room.players[0].online = true;
     room.status = 'active';
     room.matchId = `${room.gameId}-${room.code}`;
     room.sequence = 0;
@@ -3314,6 +3419,7 @@ export class GameRoom {
     await this.state.storage.put('room', room);
     await this.scheduleRoomAlarm(room);
     this.broadcast(room);
+    await this.scheduleBotTurn(room);
     return json({ mark: room.players[1].mark, status: room.status });
   }
 
@@ -3398,6 +3504,7 @@ export class GameRoom {
       if (room.gameId === 'poker' && seat >= 0) game = viewPoker(room.game as PokerState, seat as 0 | 1);
       try { socket.send(JSON.stringify({ type: 'state', code: room.code, gameId: room.gameId, status: room.status, players: room.players, game, you: room.players[seat]?.mark || null, seat, matchId: room.matchId, terminal: room.terminal || null, drawOfferBy: room.drawOfferBy ?? null,
         turnDeadline: room.status === 'active' && room.gameId === 'ludo' ? room.turnDeadline ?? null : null, serverTime: Date.now(),
+        isPractice: room.isPractice === true, botId: room.botId ?? null,
         ...(room.publicRoomId ? { publicRoom: { id: room.publicRoomId, entryCredits: room.entryCredits || 0, options: room.publicRoomOptions || {} } } : {}) })); }
       catch { socket.close(1011, 'Unable to send room update'); }
     }

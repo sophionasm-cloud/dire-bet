@@ -24,6 +24,8 @@ export type MarketplaceRoom = {
   walletKind: 'demo' | 'real' | 'free';
   viewerSeat?: number;
   viewerIsCreator?: boolean;
+  isPractice?: boolean;
+  practiceSkill?: number;
 };
 
 export type MarketplaceSettings = {
