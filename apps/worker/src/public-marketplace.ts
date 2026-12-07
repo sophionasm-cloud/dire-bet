@@ -13,7 +13,7 @@ import {
   type MarketplaceSettings,
 } from './marketplace';
 import { moneyActivationRecorded, moneyEligibilityError, type ActivationEnv } from './activation';
-import { DEFAULT_PRACTICE_BOT_SETTINGS, parsePracticeBotSettings, type PracticeBotSettings } from './practice-bots';
+import { DEFAULT_PRACTICE_BOT_SETTINGS, LUDO_HOUSE_PLAYERS, parsePracticeBotSettings, type PracticeBotSettings } from './practice-bots';
 
 type RoomGame = 'xo' | 'ludo' | 'checkers' | 'poker';
 type PublicStatus = 'WAITING' | 'FULL' | 'STARTING' | 'IN_PROGRESS' | 'SETTLING' | 'COMPLETED' | 'CANCELLED' | 'EXPIRED';
@@ -269,22 +269,32 @@ export class Matchmaker {
         const key = `${game}:${amount}`;
         const have = counts.get(key) || 0;
         for (let index = have; index < settings.maxRoomsPerGame; index++) {
-          const botId = settings.botIds[slot % settings.botIds.length];
+          // Keyed by stake so a table keeps the same name when it is recreated.
+          const houseIndex = Math.max(0, settings.amounts.indexOf(amount)) % LUDO_HOUSE_PLAYERS.length;
+          const houseCandidate = LUDO_HOUSE_PLAYERS[houseIndex];
+          const house = game === 'ludo' && settings.botIds.includes(houseCandidate.id) ? houseCandidate : null;
+          // XO and Checkers keep their own practice opponents, so they never borrow a Ludo photo.
+          const rotation = game === 'ludo'
+            ? settings.botIds
+            : settings.botIds.filter((id) => !LUDO_HOUSE_PLAYERS.some((player) => player.id === id));
+          const pool = rotation.length ? rotation : settings.botIds;
+          const botId = house ? house.id : pool[slot % pool.length];
           slot += 1;
           const bot = await this.env.DB.prepare('SELECT first_name, username FROM users WHERE id = ? AND is_bot = 1').bind(botId).first<{ first_name: string; username: string | null }>();
           if (!bot) continue;
+          const displayName = house ? house.name : bot.first_name;
           const idempotencyKey = `practice-${botId}-${game}-${amount}-${pulse}`;
           if (idempotencyKey.length > 80) continue;
           const body = JSON.stringify({
             gameId: game,
             userId: botId,
-            displayName: bot.first_name,
+            displayName,
             entry: { kind: 'standard', amount },
             options: game === 'ludo' ? { player0Color: 'yellow', crownTarget: 1 } : {},
             idempotencyKey,
           });
           await this.createRoom(new Request('https://market/create-practice', { method: 'POST', headers: { 'content-type': 'application/json' }, body }), {
-            botId, botName: bot.first_name, settings,
+            botId, botName: displayName, settings,
           });
         }
       }
@@ -831,7 +841,8 @@ export class Matchmaker {
   private waitingRooms(gameId: string | null, moneyActive = this.moneyActive, practice = false): MarketRoom[] {
     if (practice && !this.practiceActive) return [];
     const now = Date.now();
-    const practiceClause = practice ? 'AND is_practice = 1' : 'AND is_practice = 0';
+    // Ludo house tables are shown as ordinary rooms, so they belong in the main list.
+    const practiceClause = practice ? 'AND is_practice = 1' : gameId === 'ludo' ? '' : 'AND is_practice = 0';
     const visibility = moneyActive ? "AND wallet_kind IN ('free','real','demo')" : "AND wallet_kind = 'free'";
     const rows = gameId && isMarketplaceGame(gameId)
       ? this.state.storage.sql.exec<RoomRow>(`SELECT * FROM public_rooms WHERE status = 'WAITING' AND game_ready = 1 AND expires_at > ? AND game_id = ? AND game_id != 'poker' ${practiceClause} ${visibility} ORDER BY created_at DESC LIMIT 100`, now, gameId).toArray()
@@ -871,9 +882,9 @@ export class Matchmaker {
       playerCount: row.player_count, capacity: row.capacity, entryCredits: row.wallet_kind === 'free' && !row.is_practice ? 0 : row.entry_credits,
       poolCredits: credits(row.status === 'COMPLETED' ? row.pool_tenths : expected.poolTenths),
       payoutCredits: credits(row.status === 'COMPLETED' ? row.payout_tenths : expected.payoutTenths),
-      mode: row.is_practice
-        ? `Practice vs BOT · ${row.entry_credits} ETB`
-        : row.game_id === 'ludo' ? `Classic · ${Number(options.crownTarget) || 4} ${Number(options.crownTarget) === 1 ? 'crown' : 'crowns'}` : row.game_id === 'poker' ? 'Heads-up' : row.game_id === 'checkers' ? 'American · two players' : 'Classic · two players',
+      mode: row.game_id === 'ludo'
+        ? `Classic · ${Number(options.crownTarget) || 4} ${Number(options.crownTarget) === 1 ? 'crown' : 'crowns'}`
+        : row.is_practice ? `Practice vs BOT · ${row.entry_credits} ETB` : row.game_id === 'poker' ? 'Heads-up' : row.game_id === 'checkers' ? 'American · two players' : 'Classic · two players',
       options, status: row.status, createdAt: row.created_at, expiresAt: row.expires_at,
       matchId: row.match_id, winner: row.winner === -1 ? null : row.winner, walletKind: row.wallet_kind,
       isPractice: row.is_practice === 1, practiceSkill: Number(options.practiceSkill) || 40,

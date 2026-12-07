@@ -14,7 +14,7 @@ import { answerDepositCallback, depositDecisionText, editDepositMessage, notifyM
 import { normalizeReference } from './receipt-parser';
 import { CONTENT_KINDS, contentView, parseContentInput, type ContentKind, type ContentRow } from './content';
 import { STAFF_PERMISSIONS, loadStaffActor, normalizeStaffPermissions, parseStaffPermissions, staffHasPermission, staffIsAdmin, type StaffActor } from './staff';
-import { choosePracticeAction, type PracticeAction } from './practice-bots';
+import { choosePracticeAction, ludoHousePlayer, type PracticeAction } from './practice-bots';
 export { moneyActivationRecorded } from './activation';
 
 interface Env {
@@ -812,6 +812,15 @@ function avatarImageResponse(bytes: ArrayBuffer, contentType: string | null): Re
 
 async function serveUserAvatar(userId: number, env: Env): Promise<Response> {
   if (!Number.isSafeInteger(userId) || userId <= 0) return new Response(null, { status: 404 });
+  const house = ludoHousePlayer(userId);
+  if (house) {
+    const asset = await env.ASSETS.fetch(new Request(`https://dire-bet.local${house.avatar}`)).catch(() => null);
+    const assetType = asset?.headers.get('Content-Type') || '';
+    // The SPA fallback answers unknown asset paths with HTML, so only a real image counts.
+    if (asset?.ok && assetType.toLowerCase().startsWith('image/')) {
+      return avatarImageResponse(await asset.arrayBuffer(), assetType);
+    }
+  }
   const user = await env.DB.prepare('SELECT telegram_id FROM users WHERE id = ? AND status = ?')
     .bind(userId, 'active')
     .first<{ telegram_id: number | null }>()

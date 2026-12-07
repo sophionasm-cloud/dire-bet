@@ -179,7 +179,7 @@ export default function RoomManagement({ token }: Props) {
     </section>
 
     <section className="room-admin-section room-settings-section"><div className="room-admin-section-head"><div><span className="staff-label">PRACTICE</span><h3>Practice opponents</h3></div><span className={`room-admin-status ${practiceEnabled ? 'waiting' : 'expired'}`}>{practiceEnabled ? 'ENABLED' : 'DISABLED'}</span></div>
-      <p className="room-admin-muted">Bots are clearly labelled BOT in the lobby and never touch wallet funds. Practice stakes are simulated only.</p>
+      <p className="room-admin-muted">Bots are labelled BOT in XO and Checkers. In Ludo, house tables appear in the normal lobby as ordinary players, while staff still see them tagged BOT here. No bot touches wallet funds and practice stakes are simulated only.</p>
       <label className="room-custom-toggle"><input type="checkbox" checked={practiceEnabled} onChange={(event) => setPracticeEnabled(event.target.checked)}/>Enable practice opponents</label>
       <div className="room-practice-games"><span>Games</span>{(['ludo', 'checkers', 'xo'] as const).map((game) => <label key={game}><input type="checkbox" checked={practiceGames.includes(game)} onChange={(event) => setPracticeGames((current) => event.target.checked ? [...new Set([...current, game])] : current.filter((entry) => entry !== game))}/>{gameTitle(game)}</label>)}</div>
       <div className="room-setting-grid">

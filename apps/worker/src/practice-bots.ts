@@ -24,6 +24,22 @@ export type PracticeAction =
 
 export const PRACTICE_BOT_IDS = [900001, 900002, 900003, 900004, 900005];
 
+/**
+ * Ludo only: two practice opponents sit in the normal waiting room as ordinary players, so
+ * they carry a human-looking name and a profile photo. XO and Checkers keep the labelled
+ * practice lane for every opponent.
+ */
+export type LudoHousePlayer = { id: number; name: string; avatar: string };
+
+export const LUDO_HOUSE_PLAYERS: LudoHousePlayer[] = [
+  { id: 900001, name: 'Yonas T.', avatar: '/brand/bots/player-1.jpg' },
+  { id: 900002, name: 'Hanna A.', avatar: '/brand/bots/player-2.jpg' },
+];
+
+export function ludoHousePlayer(id: number): LudoHousePlayer | null {
+  return LUDO_HOUSE_PLAYERS.find((player) => player.id === id) || null;
+}
+
 export const DEFAULT_PRACTICE_BOT_SETTINGS: PracticeBotSettings = {
   enabled: true,
   games: ['ludo', 'checkers', 'xo'],

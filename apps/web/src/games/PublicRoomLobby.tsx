@@ -55,6 +55,10 @@ export default function PublicRoomLobby({ gameId, token, t, displayName, avatarU
   const [notifError, setNotifError] = useState('');
   const [practice, setPractice] = useState(false);
   const [practiceStake, setPracticeStake] = useState(0);
+  // Ludo opponents sit in the normal room list, so the practice view never applies there.
+  useEffect(() => {
+    if (isLudo && practice) setPractice(false);
+  }, [isLudo, practice]);
   const launching = useRef('');
   const creating = useRef(false);
   const settledRefresh = useRef('');
@@ -358,7 +362,7 @@ export default function PublicRoomLobby({ gameId, token, t, displayName, avatarU
   // Inline active room in public lobby
 
   return <section className={`screen public-lobby-screen ludo-lobby-screen lobby-game-${gameId}`}>
-    <header className="public-lobby-header compact-header"><button className="back-button market-back-button" type="button" onClick={onExit}>← {t('home')}</button><button className={`market-practice-toggle${practice ? ' selected' : ''}`} type="button" aria-pressed={practice} onClick={() => { setPractice((value) => !value); setActiveRoom(null); setMessage(''); }}>{practice ? t('lobbyRegular') : t('lobbyPractice')}</button><span className={`market-connection ${connection}`}><i/>{connection === 'connected' ? t('marketConnected') : connection === 'connecting' ? t('marketConnecting') : t('marketOffline')}</span></header>
+    <header className="public-lobby-header compact-header"><button className="back-button market-back-button" type="button" onClick={onExit}>← {t('home')}</button>{!isLudo && <button className={`market-practice-toggle${practice ? ' selected' : ''}`} type="button" aria-pressed={practice} onClick={() => { setPractice((value) => !value); setActiveRoom(null); setMessage(''); }}>{practice ? t('lobbyRegular') : t('lobbyPractice')}</button>}<span className={`market-connection ${connection}`}><i/>{connection === 'connected' ? t('marketConnected') : connection === 'connecting' ? t('marketConnecting') : t('marketOffline')}</span></header>
     
     {!token && <div className="market-signin-hint" role="status">{t('marketTelegramRequired')}</div>}
     <div className="lobby-split-panels">
@@ -524,10 +528,12 @@ export default function PublicRoomLobby({ gameId, token, t, displayName, avatarU
 
 function RoomCard({ room, now, busy, canJoin, onJoin, t }: { room: MarketplaceRoom; now: number; busy: boolean; canJoin: boolean; onJoin: () => void; t: Translator }) {
   const seconds = Math.max(0, Math.ceil((room.expiresAt - now) / 1000));
+  // Ludo house tables look like any other room; only XO and Checkers carry the practice labels.
+  const labelledPractice = room.isPractice === true && room.gameId !== 'ludo';
   const target = room.options.crownTarget === 1 || room.options.crownTarget === 2 || room.options.crownTarget === 4 ? room.options.crownTarget : 4;
   const pair = room.options.player0Color === 'blue' ? `${t('marketBlue')} vs ${t('marketGreen')}` : room.options.player0Color === 'green' ? t('marketGreenVsBlue') : t('marketYellowVsRed');
   return <article className="public-room-card">
-    <div className="market-room-primary"><span className="market-avatar"><PlayerAvatar src={room.creatorAvatarUrl} fallback={room.creatorAvatar} /></span><div className="market-room-player"><strong>{room.creatorName}{room.isPractice && <span className="practice-badge">{t('practiceBotLabel')}</span>}</strong><small>{room.isPractice ? t('practiceRoomCopy') : room.gameId === 'ludo' ? <><span aria-hidden="true">♛</span> {target} · {pair}</> : gameMode(room.gameId)}</small></div><div className="market-room-stake"><strong>{room.entryCredits === 0 ? t('marketFree') : formatCredits(room.entryCredits)}</strong><small>{room.isPractice ? t('practiceSimulatedStakes') : room.entryCredits === 0 ? t('marketNoEntry') : t('marketDemoCredits')}</small></div><div className="market-room-time"><strong>{formatTimeLeft(seconds)}</strong><small>{t('marketTimeLeft')}</small></div><button className="market-join-button" disabled={busy || !canJoin} onClick={onJoin}>{canJoin ? t('joinRoom') : t('marketTelegramRequired')}</button></div>
+    <div className="market-room-primary"><span className="market-avatar"><PlayerAvatar src={room.creatorAvatarUrl} fallback={room.creatorAvatar} /></span><div className="market-room-player"><strong>{room.creatorName}{labelledPractice && <span className="practice-badge">{t('practiceBotLabel')}</span>}</strong><small>{labelledPractice ? t('practiceRoomCopy') : room.gameId === 'ludo' ? <><span aria-hidden="true">♛</span> {target} · {pair}</> : gameMode(room.gameId)}</small></div><div className="market-room-stake"><strong>{room.entryCredits === 0 ? t('marketFree') : formatCredits(room.entryCredits)}</strong><small>{labelledPractice ? t('practiceSimulatedStakes') : room.entryCredits === 0 ? t('marketNoEntry') : t('marketDemoCredits')}</small></div><div className="market-room-time"><strong>{formatTimeLeft(seconds)}</strong><small>{t('marketTimeLeft')}</small></div><button className="market-join-button" disabled={busy || !canJoin} onClick={onJoin}>{canJoin ? t('joinRoom') : t('marketTelegramRequired')}</button></div>
     <div className="market-room-details"><span>#{room.code}</span><span>{gameTitle(room.gameId)} · {room.mode}</span><span>{room.playerCount}/{room.capacity} {t('marketPlayersRequired')}</span></div>
   </article>;
 }
@@ -676,7 +682,7 @@ function WaitingRoom({
                 <span className="baron-avatar"><PlayerAvatar src={opponent.avatarUrl} fallback={opponent.avatar || ((opponent.name?.trim()[0] || 'P').toUpperCase())} /></span>
                 <span className="baron-challenger-tag">CHALLENGER</span>
               </div>
-              <strong className="baron-fighter-name">{opponent.name}{room.isPractice && <span className="practice-badge">{t('practiceBotLabel')}</span>}</strong>
+              <strong className="baron-fighter-name">{opponent.name}{room.isPractice && room.gameId !== 'ludo' && <span className="practice-badge">{t('practiceBotLabel')}</span>}</strong>
               <span className="baron-ready-pill ready">✓ READY</span>
               <div className="baron-fighter-stake">
                 <small>{t('marketPerPlayer')}</small>
