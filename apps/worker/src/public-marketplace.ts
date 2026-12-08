@@ -71,6 +71,7 @@ function safeOptions(gameId: RoomGame, input: unknown): Record<string, unknown> 
 function credits(tenths: number): number { return Math.round(tenths) / 10; }
 
 const PRACTICE_IDLE_MS = 5 * 60_000;
+const PRACTICE_RECYCLE_WINDOW_MS = 25_000;
 
 export class Matchmaker {
   private moneyActive = false;
@@ -309,10 +310,35 @@ export class Matchmaker {
     return typeof row?.total === 'number' ? row.total : 0;
   }
 
+  /**
+   * Refresh a table that is about to run out instead of deleting it and building a new
+   * one. One row written here replaces roughly fifteen on the create/expire path, which
+   * is what lets the lobby keep a 90-second countdown on the free plan.
+   */
+  private async recyclePracticeRooms(game: PracticeGame, settings: PracticeBotSettings, now: number): Promise<void> {
+    const waitMs = settings.waitingSeconds * 1000;
+    const due = this.state.storage.sql.exec<{ id: string; code: string }>(
+      `SELECT id, code FROM public_rooms
+       WHERE is_practice = 1 AND game_id = ? AND status = 'WAITING' AND game_ready = 1 AND player_count = 1
+         AND expires_at > ?
+         AND (expires_at <= ? OR expires_at > ?)
+       ORDER BY expires_at LIMIT 8`,
+      game, now, now + PRACTICE_RECYCLE_WINDOW_MS, now + waitMs,
+    ).toArray();
+    if (!due.length) return;
+    await Promise.all(due.map((room, index) => {
+      const expiresAt = now + waitMs + index * 2_000;
+      this.state.storage.sql.exec("UPDATE public_rooms SET expires_at = ? WHERE id = ? AND status = 'WAITING'", expiresAt, room.id);
+      return this.extendGameRoom(room.code, expiresAt, settings.turnDelayMinMs, settings.turnDelayMaxMs);
+    }));
+    this.broadcast();
+  }
+
   private async runPracticeTopUp(game?: PracticeGame): Promise<void> {
     const settings = await this.practiceSettings();
     const now = Date.now();
     if (!settings.enabled || !this.isLobbyActive(now) || !game || !settings.games.includes(game)) return;
+    await this.recyclePracticeRooms(game, settings, now);
     // Expired practice rooms are kept, so this counts today's table creations without
     // spending any write budget of its own.
     const allowance = practiceBudgetRemaining(this.practiceTablesCreatedSince(Math.floor(now / 86_400_000) * 86_400_000));
@@ -1062,11 +1088,21 @@ export class Matchmaker {
     await stub.fetch('https://room/cancel-public', { method: 'POST' }).catch(() => undefined);
   }
 
+  /** Keep the Durable Object copy of a recycled table alive for its new window. */
+  private async extendGameRoom(code: string, expiresAt: number, delayMinMs: number, delayMaxMs: number): Promise<void> {
+    const stub = this.env.GAME_ROOM.get(this.env.GAME_ROOM.idFromName(code));
+    await stub.fetch('https://room/extend-public', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ expiresAt, delayMinMs, delayMaxMs }),
+    }).catch(() => undefined);
+  }
+
   private async scheduleAlarm(): Promise<void> {
     const next = this.state.storage.sql.exec<{ expires_at: number }>(
       "SELECT MIN(expires_at) AS expires_at FROM public_rooms WHERE status = 'WAITING' OR (status = 'STARTING' AND game_ready = 0)",
     ).toArray()[0]?.expires_at;
-    const nextTopUp = this.practiceActive && this.lastPracticeGame && this.isLobbyActive() ? Date.now() + 60_000 : null;
+    const nextTopUp = this.practiceActive && this.lastPracticeGame && this.isLobbyActive() ? Date.now() + 20_000 : null;
     const target = typeof next === 'number'
       ? nextTopUp === null ? Math.max(Date.now() + 1000, next) : Math.min(Math.max(Date.now() + 1000, next), nextTopUp)
       : nextTopUp;

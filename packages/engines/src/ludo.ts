@@ -108,59 +108,118 @@ function attackCount(tokens: [number[], number[]], player: LudoPlayer, position:
   return targets;
 }
 
-/** Score a legal token choice from the perspective of whoever is on turn. */
-export function scoreLudoMove(state: LudoState, token: number): number {
+export type LudoDifficulty = 'normal' | 'advanced';
+
+export type LudoMoveEvaluation = {
+  token: number;
+  score: number;
+  reasons: string[];
+};
+
+/**
+ * Score one legal token choice for whoever is on turn.
+ *
+ * `normal` plays like an ordinary opponent: it values finishing, capturing, bringing
+ * a token out of base and raw progress. `advanced` adds the tactical layer on top —
+ * escaping a threat, landing on a safe cell, avoiding exposure and lining up future
+ * captures. Both levels only ever see the public board state.
+ */
+export function evaluateLudoMove(
+  state: LudoState,
+  token: number,
+  difficulty: LudoDifficulty = 'advanced',
+): LudoMoveEvaluation {
   const player = state.turn;
   const opponent = other(player);
   const previous = state.tokens[player][token];
   const next = moveLudo(state, token);
   const nextPos = next.tokens[player][token];
-
-  if (next.winner === player) return 100_000;
-
+  const reasons: string[] = [];
   let score = 0;
+
+  if (next.winner === player) return { token, score: 100_000, reasons: ['win'] };
+
   if (next.lastEvent === 'capture' && next.lastMove?.captured) {
     const victimPos = state.tokens[opponent][next.lastMove.captured.token];
     score += 1_200 + Math.max(0, victimPos) * 15;
+    reasons.push('capture');
   }
-  if (next.lastEvent === 'home') score += 900;
-
-  // Entering the safe home stretch from the outer track is very strong.
-  if (previous < TRACK_LENGTH - 1 && nextPos >= TRACK_LENGTH - 1) score += 500;
+  if (next.lastEvent === 'home') {
+    score += 900;
+    reasons.push('finish');
+  }
 
   // Leaving base gets another token into play.
   if (previous === -1 && nextPos === 0) {
     const activeCount = state.tokens[player].filter((p) => p >= 0 && p < HOME).length;
     score += activeCount === 0 ? 550 : 260;
+    reasons.push('base');
   }
 
-  const wasThreatened = threatCount(state.tokens, player, previous);
-  const nowThreatened = threatCount(next.tokens, player, nextPos);
-  const nowCell = trackCellFor(player, nextPos);
-
-  if (wasThreatened > 0 && nowThreatened === 0) score += 420 + Math.max(0, previous) * 6;
-  if (nowThreatened > 0) score -= nowThreatened * (260 + nextPos * 6);
-  if (nowCell !== null && SAFE_TRACK_CELLS.has(nowCell)) score += 220;
-
-  const attacks = attackCount(next.tokens, player, nextPos);
-  if (attacks > 0) score += attacks * 110;
-
-  // Prioritize pushing the lead token(s), especially in 1-crown matches.
-  const leadPos = Math.max(...state.tokens[player].filter((p) => p < HOME), -1);
+  // Pushing a token toward home is always worth something, especially in short races.
   const progressWeight = state.crownTarget === 1 ? 9 : state.crownTarget === 2 ? 6 : 4;
   score += Math.max(0, nextPos) * progressWeight;
-  if (previous === leadPos && previous >= 0) score += 90;
+  reasons.push('progress');
 
-  return score;
+  if (difficulty === 'advanced') {
+    // Entering the safe home stretch from the outer track is very strong.
+    if (previous < TRACK_LENGTH - 1 && nextPos >= TRACK_LENGTH - 1) {
+      score += 500;
+      reasons.push('home-stretch');
+    }
+
+    const wasThreatened = threatCount(state.tokens, player, previous);
+    const nowThreatened = threatCount(next.tokens, player, nextPos);
+    if (wasThreatened > 0 && nowThreatened === 0) {
+      score += 420 + Math.max(0, previous) * 6;
+      reasons.push('escape');
+    }
+    if (nowThreatened > 0) {
+      score -= nowThreatened * (260 + nextPos * 6);
+      reasons.push('exposed');
+    }
+
+    const nowCell = trackCellFor(player, nextPos);
+    if (nowCell !== null && SAFE_TRACK_CELLS.has(nowCell)) {
+      score += 220;
+      reasons.push('safe');
+    }
+
+    const attacks = attackCount(next.tokens, player, nextPos);
+    if (attacks > 0) {
+      score += attacks * 110;
+      reasons.push('attack');
+    }
+
+    // Prefer advancing the token that is already furthest along.
+    const leadPos = Math.max(...state.tokens[player].filter((p) => p < HOME), -1);
+    if (previous === leadPos && previous >= 0) {
+      score += 90;
+      reasons.push('lead');
+    }
+  }
+
+  return { token, score, reasons };
 }
 
-/** Best legal token for whoever is on turn. Used by bots and timeout auto-play. */
+/** Every legal token choice ranked best-first. Ties break on the lower token index. */
+export function rankLudoMoves(
+  state: LudoState,
+  difficulty: LudoDifficulty = 'advanced',
+): LudoMoveEvaluation[] {
+  return legalLudoActions(state)
+    .map((token) => evaluateLudoMove(state, token, difficulty))
+    .sort((a, b) => b.score - a.score || a.token - b.token);
+}
+
+/** Score a legal token choice with the full tactical evaluation. */
+export function scoreLudoMove(state: LudoState, token: number): number {
+  return evaluateLudoMove(state, token, 'advanced').score;
+}
+
+/** Best legal token for whoever is on turn. Used by timeout auto-play and practice bots. */
 export function bestLudoToken(state: LudoState): number | null {
-  const actions = legalLudoActions(state);
-  if (!actions.length) return null;
-  return actions
-    .map((token) => ({ token, score: scoreLudoMove(state, token) }))
-    .sort((a, b) => b.score - a.score)[0].token;
+  return rankLudoMoves(state, 'advanced')[0]?.token ?? null;
 }
 
 export function botLudoToken(state: LudoState): number | null {

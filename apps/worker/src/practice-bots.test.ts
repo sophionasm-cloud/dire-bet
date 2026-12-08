@@ -3,14 +3,15 @@ import { applyCheckerMove, legalCheckerMoves, newCheckersGame, type CheckersStat
 import { initLudo, legalLudoActions, type LudoState } from '@dire-bet/engines/ludo';
 import type { XOState } from '@dire-bet/engines/xo';
 import {
+  ADVANCED_LUDO_STAKE,
   choosePracticeAction,
   DEFAULT_PRACTICE_BOT_SETTINGS,
   LUDO_HOUSE_PLAYERS,
+  ludoDifficultyForStake,
   parsePracticeBotSettings,
   planOrganicLudoTables,
   PRACTICE_DAILY_TABLE_BUDGET,
   practiceBudgetRemaining,
-  rollBotLudoDice,
 } from './practice-bots';
 
 describe('practice opponent settings', () => {
@@ -21,9 +22,9 @@ describe('practice opponent settings', () => {
       amounts: [30, 50, 100],
       maxRoomsPerGame: 1,
       skill: 85,
-      turnDelayMinMs: 6000,
-      turnDelayMaxMs: 9000,
-      waitingSeconds: 300,
+      turnDelayMinMs: 2000,
+      turnDelayMaxMs: 2000,
+      waitingSeconds: 90,
     });
     expect(DEFAULT_PRACTICE_BOT_SETTINGS.botIds).toEqual([
       900001, 900002, 900003, 900004, 900005, 900006, 900007, 900008,
@@ -127,7 +128,7 @@ describe('practice bot move selection', () => {
     expect(choosePracticeAction('xo', { board: Array(9).fill(null), turn: 'X', winner: 'X' } as XOState, 0, 100)).toBeNull();
   });
 
-  it('plans organic Ludo tables without duplicating busy bots and with staggered timers', () => {
+  it('plans organic Ludo tables without duplicating busy bots and with a full waiting window', () => {
     let seed = 0.25;
     const rng = () => {
       seed = (seed * 9301 + 49297) % 233280;
@@ -150,19 +151,28 @@ describe('practice bot move selection', () => {
       expect(busy.has(room.botId)).toBe(false);
       expect([1, 2, 4]).toContain(room.crownTarget);
       expect(['yellow', 'blue', 'green', 'red']).toContain(room.player0Color);
-      expect(room.waitSeconds).toBeGreaterThanOrEqual(45);
-      expect(room.waitSeconds).toBeLessThanOrEqual(90);
+      expect(room.waitSeconds).toBe(90);
     }
     expect(new Set(planned.map((r) => r.botId)).size).toBe(planned.length);
   });
 
-  it('returns valid dice rolls 1..6 for bot Ludo turns', () => {
-    const start = initLudo(1, 1);
-    for (let i = 0; i < 20; i++) {
-      const roll = rollBotLudoDice(start, 1, 85);
-      expect(roll).toBeGreaterThanOrEqual(1);
-      expect(roll).toBeLessThanOrEqual(6);
-      expect(Number.isInteger(roll)).toBe(true);
+  it('only raises bot difficulty above a 50 Birr stake', () => {
+    expect(ADVANCED_LUDO_STAKE).toBe(50);
+    expect(ludoDifficultyForStake(30)).toBe('normal');
+    expect(ludoDifficultyForStake(50)).toBe('normal');
+    expect(ludoDifficultyForStake(51)).toBe('advanced');
+    expect(ludoDifficultyForStake(1000)).toBe('advanced');
+    expect(ludoDifficultyForStake(0)).toBe('normal');
+    expect(ludoDifficultyForStake(undefined)).toBe('normal');
+    expect(ludoDifficultyForStake(null)).toBe('normal');
+  });
+
+  it('always takes the top-ranked move at advanced difficulty', () => {
+    // Seat 0 token 0 sits on step 27 and captures the opponent on step 2 with a 1.
+    const state: LudoState = { ...initLudo(0, 1), tokens: [[27, 7, -1, -1], [2, -1, -1, -1]], dice: 1 };
+    for (let attempt = 0; attempt < 25; attempt++) {
+      const action = choosePracticeAction('ludo', state, 0, 85, 'advanced');
+      expect(action).toEqual({ type: 'move', token: 0 });
     }
   });
 });

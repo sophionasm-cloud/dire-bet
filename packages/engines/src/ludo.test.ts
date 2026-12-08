@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bestLudoToken, initLudo, legalLudoActions, moveLudo, rollLudo } from './ludo';
+import { bestLudoToken, initLudo, legalLudoActions, LUDO_HOME, moveLudo, rankLudoMoves, rollLudo } from './ludo';
 
 describe('Ludo rules', () => {
   it('requires a six to leave base and grants an extra roll', () => {
@@ -105,5 +105,49 @@ describe('Ludo rules', () => {
     // With dice 1, token 0 moves to step 8 (track cell 34, a safe star cell!).
     const state = { ...initLudo(1, 1), tokens: [[30, -1, -1, -1], [7, 20, -1, -1]] as [number[], number[]], dice: 1 };
     expect(bestLudoToken(state)).toBe(0);
+  });
+});
+
+describe('Ludo bot difficulty', () => {
+  it('lets the advanced bot escape a threat while the normal bot just advances', () => {
+    // Player 1 sits on track cell 4, six behind player 0's token on cell 10.
+    // Moving that token to cell 11 leaves the danger zone; token 1 is simply further along.
+    const state = {
+      ...initLudo(0, 4),
+      tokens: [[10, 40, -1, -1], [30, -1, -1, -1]] as [number[], number[]],
+      dice: 1,
+    };
+    const advanced = rankLudoMoves(state, 'advanced');
+    const normal = rankLudoMoves(state, 'normal');
+    expect(advanced[0].token).toBe(0);
+    expect(advanced[0].reasons).toContain('escape');
+    expect(normal[0].token).toBe(1);
+  });
+
+  it('ranks a capture above a quiet move at both levels', () => {
+    const state = {
+      ...initLudo(0, 1),
+      tokens: [[27, 7, -1, -1], [2, -1, -1, -1]] as [number[], number[]],
+      dice: 1,
+    };
+    expect(rankLudoMoves(state, 'advanced')[0]).toMatchObject({ token: 0 });
+    expect(rankLudoMoves(state, 'advanced')[0].reasons).toContain('capture');
+    expect(rankLudoMoves(state, 'normal')[0]).toMatchObject({ token: 0 });
+    expect(rankLudoMoves(state, 'normal')[0].reasons).toContain('capture');
+  });
+
+  it('never throws away a finished token or the turn that follows it', () => {
+    const state = {
+      ...initLudo(0, 4),
+      tokens: [[54, -1, -1, -1], [-1, -1, -1, -1]] as [number[], number[]],
+      dice: 2,
+    };
+    const moved = moveLudo(state, 0);
+    expect(moved.tokens[0][0]).toBe(LUDO_HOME);
+    expect(moved.turn).toBe(0);
+    expect(moved.dice).toBeNull();
+    expect(legalLudoActions(moved)).toEqual([]);
+    const nextRoll = rollLudo(moved, 3);
+    expect(nextRoll.turn).toBe(1);
   });
 });

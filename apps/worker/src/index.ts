@@ -14,7 +14,8 @@ import { answerDepositCallback, depositDecisionText, editDepositMessage, notifyM
 import { normalizeReference } from './receipt-parser';
 import { CONTENT_KINDS, contentView, parseContentInput, type ContentKind, type ContentRow } from './content';
 import { STAFF_PERMISSIONS, loadStaffActor, normalizeStaffPermissions, parseStaffPermissions, staffHasPermission, staffIsAdmin, type StaffActor } from './staff';
-import { choosePracticeAction, DEFAULT_PRACTICE_BOT_SETTINGS, ludoHousePlayer, rollBotLudoDice, type PracticeAction } from './practice-bots';
+import { choosePracticeAction, DEFAULT_PRACTICE_BOT_SETTINGS, ludoDifficultyForStake, ludoHousePlayer, type PracticeAction } from './practice-bots';
+import { secureLudoFace } from './ludo-dice';
 export { moneyActivationRecorded } from './activation';
 
 interface Env {
@@ -3110,6 +3111,25 @@ export class GameRoom {
       await this.state.storage.setAlarm(room.expiresAt);
       return json({ ok: true });
     }
+    if (path === '/extend-public' && request.method === 'POST') {
+      const input = await request.json().catch(() => null) as { expiresAt?: unknown; delayMinMs?: unknown; delayMaxMs?: unknown } | null;
+      const room = await this.state.storage.get<StoredRoom>('room');
+      if (!room || !room.publicRoomId) return json({ error: 'Public room not found.' }, 404);
+      if (!input || !Number.isSafeInteger(input.expiresAt) || (input.expiresAt as number) <= Date.now()) return json({ error: 'Invalid expiry.' }, 400);
+      // A started or finished match must never be reopened by a stale recycle.
+      if (room.status !== 'waiting') return json({ ok: false }, 409);
+      room.expiresAt = input.expiresAt as number;
+      // Recycling also retunes the bot pacing, so old tables pick up new timings.
+      if (room.botProfile && Number.isSafeInteger(input.delayMinMs) && Number.isSafeInteger(input.delayMaxMs)) {
+        const min = Math.max(0, Math.min(30_000, input.delayMinMs as number));
+        room.botProfile = { ...room.botProfile, delayMinMs: min, delayMaxMs: Math.max(min, Math.min(30_000, input.delayMaxMs as number)) };
+      }
+      room.sequence++;
+      await this.state.storage.put('room', room);
+      await this.state.storage.setAlarm(room.expiresAt);
+      this.broadcast(room);
+      return json({ ok: true });
+    }
     if (path === '/cancel-public' && request.method === 'POST') {
       const room = await this.state.storage.get<StoredRoom>('room');
       if (!room || !room.publicRoomId) return json({ error: 'Public room not found.' }, 404);
@@ -3182,7 +3202,7 @@ export class GameRoom {
       } else {
         room.drawOfferBy = undefined;
         if (room.gameId === 'xo' && input.type === 'move' && Number.isInteger(input.index) && player.mark) room.game = applyXO(room.game as XOState, player.mark, input.index as number);
-        else if (room.gameId === 'ludo' && input.type === 'roll') room.game = rollLudo(room.game as LudoState, secureInt(1, 6));
+        else if (room.gameId === 'ludo' && input.type === 'roll') room.game = rollLudo(room.game as LudoState, secureLudoFace());
         else if (room.gameId === 'ludo' && input.type === 'move' && Number.isInteger(input.token)) room.game = moveLudo(room.game as LudoState, input.token as number);
         else if (room.gameId === 'checkers' && input.type === 'move' && Number.isInteger(input.from) && Number.isInteger(input.to)) room.game = applyCheckerMove(room.game as CheckersState, input.from as number, input.to as number);
         else if (room.gameId === 'poker' && input.type === 'action' && input.action && typeof input.action === 'object') room.game = applyPokerAction(room.game as PokerState, playerIndex as 0 | 1, input.action as PokerAction);
@@ -3287,7 +3307,13 @@ export class GameRoom {
     const seat = this.botSeat(room);
     if (seat < 0 || gameTurn(room) !== seat || !room.botId) { room.botTurnAt = undefined; return false; }
     if (room.botTurnAt && room.botTurnAt > Date.now()) { await this.scheduleRoomAlarm(room); return false; }
-    const action = choosePracticeAction(room.gameId as 'ludo' | 'checkers' | 'xo', room.game, seat as 0 | 1, room.botProfile?.skill ?? DEFAULT_PRACTICE_BOT_SETTINGS.skill);
+    const action = choosePracticeAction(
+      room.gameId as 'ludo' | 'checkers' | 'xo',
+      room.game,
+      seat as 0 | 1,
+      room.botProfile?.skill ?? DEFAULT_PRACTICE_BOT_SETTINGS.skill,
+      ludoDifficultyForStake(room.entryCredits),
+    );
     if (!action) { room.botTurnAt = undefined; await this.state.storage.put('room', room); return false; }
     const previous = { game: room.game, status: room.status, terminal: room.terminal, turnDeadline: room.turnDeadline, timeoutRecorded: room.timeoutRecorded, sequence: room.sequence, botTurnAt: room.botTurnAt, autoPlayed: room.autoPlayed };
     try {
@@ -3325,10 +3351,7 @@ export class GameRoom {
 
   private applyBotAction(room: StoredRoom, action: PracticeAction, seat: 0 | 1): RoomState {
     if (room.gameId === 'ludo') {
-      if (action.type === 'roll') {
-        const skill = room.botProfile?.skill ?? DEFAULT_PRACTICE_BOT_SETTINGS.skill;
-        return rollLudo(room.game as LudoState, rollBotLudoDice(room.game as LudoState, seat, skill));
-      }
+      if (action.type === 'roll') return rollLudo(room.game as LudoState, secureLudoFace());
       if ('token' in action) return moveLudo(room.game as LudoState, action.token);
     }
     if (room.gameId === 'checkers' && action.type === 'move' && 'from' in action && 'to' in action) {
@@ -3373,7 +3396,7 @@ export class GameRoom {
     if (seat === null) return false;
     const previous = { game: room.game, status: room.status, terminal: room.terminal, timeoutRecorded: room.timeoutRecorded, turnDeadline: room.turnDeadline, sequence: room.sequence, autoPlayed: room.autoPlayed };
     const game = room.game as LudoState;
-    const dice = game.dice === null ? secureInt(1, 6) : null;
+    const dice = game.dice === null ? secureLudoFace() : null;
     const rolled = dice === null ? game : rollLudo(game, dice);
     const token = bestLudoToken(rolled);
     room.game = token === null ? rolled : moveLudo(rolled, token);

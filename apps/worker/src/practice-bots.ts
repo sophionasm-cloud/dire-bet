@@ -1,8 +1,20 @@
 import { botCheckerMove, legalCheckerMoves, type CheckersState } from '@dire-bet/engines/checkers';
-import { botLudoToken, legalLudoActions, rollLudo, scoreLudoMove, type LudoState } from '@dire-bet/engines/ludo';
+import { rankLudoMoves, type LudoDifficulty, type LudoState } from '@dire-bet/engines/ludo';
 import { botMove, legalActions, type XOState } from '@dire-bet/engines/xo';
 
 export type PracticeGame = 'ludo' | 'checkers' | 'xo';
+
+export type { LudoDifficulty };
+
+/**
+ * Stakes above this trigger the advanced Ludo bot. A bet of exactly 50 Birr, or any
+ * lower bet, keeps the normal opponent. The dice do not change with the stake.
+ */
+export const ADVANCED_LUDO_STAKE = 50;
+
+export function ludoDifficultyForStake(stake: number | null | undefined): LudoDifficulty {
+  return typeof stake === 'number' && stake > ADVANCED_LUDO_STAKE ? 'advanced' : 'normal';
+}
 
 export type PracticeBotSettings = {
   enabled: boolean;
@@ -52,10 +64,10 @@ export const DEFAULT_PRACTICE_BOT_SETTINGS: PracticeBotSettings = {
   amounts: [30, 50, 100],
   maxRoomsPerGame: 1,
   botIds: [...PRACTICE_BOT_IDS],
-  turnDelayMinMs: 6000,
-  turnDelayMaxMs: 9000,
+  turnDelayMinMs: 2000,
+  turnDelayMaxMs: 2000,
   skill: 85,
-  waitingSeconds: 300,
+  waitingSeconds: 90,
 };
 
 /**
@@ -102,9 +114,10 @@ function random(): number {
   return value / 0x1_0000_0000;
 }
 
-function pickBest<T>(best: T | null, actions: T[], skill: number): T | null {
+function pickBest<T>(best: T | null | undefined, actions: T[], skill: number): T | null {
   if (!actions.length) return null;
-  if (best && random() * 100 < skill) return best;
+  // `0` is a valid move index, so test for presence rather than truthiness.
+  if (best !== null && best !== undefined && random() * 100 < skill) return best;
   return actions[Math.min(actions.length - 1, Math.floor(random() * actions.length))];
 }
 
@@ -145,14 +158,24 @@ function mirrorXO(state: XOState, seat: 0 | 1): XOState {
 }
 
 /** Pick a legal engine move for the house-controlled player in a practice room. */
-export function choosePracticeAction(game: PracticeGame, state: unknown, seat: 0 | 1, skill: number): PracticeAction | null {
+export function choosePracticeAction(
+  game: PracticeGame,
+  state: unknown,
+  seat: 0 | 1,
+  skill: number,
+  difficulty: LudoDifficulty = 'normal',
+): PracticeAction | null {
   if (game === 'ludo') {
     const ludo = state as LudoState;
     if (ludo.winner !== null) return null;
     if (ludo.dice === null) return { type: 'roll' };
     const mirrored = mirrorLudo(ludo, seat);
-    const actions = legalLudoActions(mirrored);
-    const token = pickBest(botLudoToken(mirrored), actions, skill);
+    const ranked = rankLudoMoves(mirrored, difficulty);
+    if (!ranked.length) return null;
+    // Normal plays the best move most of the time but sometimes settles for a
+    // plausible one. Advanced always takes the highest-ranked move.
+    const accuracy = difficulty === 'advanced' ? 100 : 72;
+    const token = pickBest(ranked[0].token, ranked.map((move) => move.token), accuracy);
     return token === null || token === undefined ? null : { type: 'move', token };
   }
   if (game === 'checkers') {
@@ -172,43 +195,6 @@ export function choosePracticeAction(game: PracticeGame, state: unknown, seat: 0
   const actions = legalActions(mirrored);
   const index = pickBest(botMove(mirrored, 'hard', random), actions, skill);
   return index === null || index === undefined ? null : { type: 'move', index };
-}
-
-function randomDie(rng: () => number = random): number {
-  return Math.min(6, Math.floor(rng() * 6) + 1);
-}
-
-function scoreLudoRoll(state: LudoState, dice: number): number {
-  const rolled = rollLudo(state, dice);
-  if (rolled.lastEvent === 'triple-six') return -5_000;
-  if (rolled.lastEvent === 'no-move') return -500;
-  const actions = legalLudoActions(rolled);
-  if (!actions.length) return 100;
-  return Math.max(...actions.map((token) => scoreLudoMove(rolled, token)));
-}
-
-/**
- * Calibrated dice roll for bot-controlled seats in practice/house Ludo matches.
- * Uses best-of-two fair 1..6 rolls at a rate scaled by `skill` and `crownTarget`
- * to target a ~70-80% bot win rate at default high skill without affecting PvP.
- */
-export function rollBotLudoDice(
-  state: LudoState,
-  seat: 0 | 1,
-  skill: number,
-  rng: () => number = random,
-): number {
-  const first = randomDie(rng);
-  if (skill <= 50) return first;
-  const skillFactor = Math.min(1, Math.max(0, (skill - 50) / 50));
-  const crownScale = state.crownTarget === 1 ? 0.95 : state.crownTarget === 2 ? 0.72 : 0.5;
-  if (rng() >= skillFactor * crownScale) return first;
-  const second = randomDie(rng);
-  if (second === first) return first;
-  const mirrored = mirrorLudo(state, seat);
-  const firstScore = scoreLudoRoll(mirrored, first);
-  const secondScore = scoreLudoRoll(mirrored, second);
-  return secondScore > firstScore ? second : first;
 }
 
 export type PlannedLudoTable = {
@@ -280,8 +266,9 @@ export function planOrganicLudoTables(input: {
   const standardSet = new Set(input.standardAmounts);
   const usedAmounts = [...input.existingWaitingAmounts];
 
-  const minWait = Math.max(45, Math.floor(input.waitingSeconds * 0.5));
-  const maxWait = Math.max(minWait, input.waitingSeconds);
+  // Every house table shows the full waiting window. Recycling keeps it refreshed, so
+  // there is no need to stagger shorter initial timers.
+  const waitSeconds = input.waitingSeconds;
 
   const planned: PlannedLudoTable[] = [];
   for (let i = 0; i < count; i++) {
@@ -295,9 +282,6 @@ export function planOrganicLudoTables(input: {
     const entryKind: 'standard' | 'custom' = standardSet.has(amount) ? 'standard' : 'custom';
     const crownTarget = pickFrom(LUDO_CROWN_WEIGHTS, rng);
     const player0Color = pickFrom(LUDO_COLORS, rng);
-    const waitSeconds = existingCount === 0 && count > 1
-      ? Math.round(minWait + ((maxWait - minWait) * i) / (count - 1))
-      : minWait + Math.floor(rng() * (maxWait - minWait + 1));
 
     planned.push({ botId, amount, entryKind, crownTarget, player0Color, waitSeconds });
   }
