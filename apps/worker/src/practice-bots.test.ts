@@ -167,12 +167,15 @@ describe('practice bot move selection', () => {
     expect(ludoDifficultyForStake(null)).toBe('normal');
   });
 
-  it('always takes the top-ranked move at advanced difficulty', () => {
+  it('returns a legal move on every advanced Ludo turn', () => {
     // Seat 0 token 0 sits on step 27 and captures the opponent on step 2 with a 1.
     const state: LudoState = { ...initLudo(0, 1), tokens: [[27, 7, -1, -1], [2, -1, -1, -1]], dice: 1 };
+    const legal = legalLudoActions(state);
     for (let attempt = 0; attempt < 25; attempt++) {
       const action = choosePracticeAction('ludo', state, 0, 85, 'advanced');
-      expect(action).toEqual({ type: 'move', token: 0 });
+      expect(action?.type).toBe('move');
+      if (action?.type !== 'move' || !('token' in action)) throw new Error('Expected a Ludo token move.');
+      expect(legal).toContain(action.token);
     }
   });
 });

@@ -1,27 +1,8 @@
-/**
- * The published Ludo dice distribution.
- *
- *  1 -> 13.75%   2 -> 22.50%   3 -> 13.75%
- *  4 -> 13.75%   5 -> 13.75%   6 -> 22.50%
- *
- * Both seats and every bot use this exact table. The weights are integer basis
- * points so the mapping is exact and never rounded.
- */
-export const LUDO_DICE_WEIGHTS = [1_375, 2_250, 1_375, 1_375, 1_375, 2_250] as const;
-export const LUDO_DICE_TOTAL_WEIGHT = 10_000;
+import { LUDO_DICE_TOTAL_WEIGHT, ludoFaceForWeight } from '@dire-bet/engines/ludo';
 
-/** Map a weight in [0, 10_000) to the face that owns that slice. */
-export function ludoFaceForWeight(weight: number): number {
-  if (!Number.isInteger(weight) || weight < 0 || weight >= LUDO_DICE_TOTAL_WEIGHT) {
-    throw new Error('Dice weight is out of range.');
-  }
-  let cumulative = 0;
-  for (let index = 0; index < LUDO_DICE_WEIGHTS.length; index++) {
-    cumulative += LUDO_DICE_WEIGHTS[index];
-    if (weight < cumulative) return index + 1;
-  }
-  return LUDO_DICE_WEIGHTS.length;
-}
+// The weights live in the engine so online dice, offline practice and tests all use
+// the same published table.
+export { LUDO_DICE_WEIGHTS, LUDO_DICE_TOTAL_WEIGHT, ludoFaceForWeight } from '@dire-bet/engines/ludo';
 
 /**
  * Authoritative Ludo roll. Rejection sampling keeps the mapping free of modulo

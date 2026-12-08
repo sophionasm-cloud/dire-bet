@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { LUDO_HOME, botLudoToken, initLudo, legalLudoActions, moveLudo, rollLudo, type LudoState } from '@dire-bet/engines/ludo';
+import { LUDO_HOME, chooseLudoMove, initLudo, legalLudoActions, moveLudo, randomLudoFace, rollLudo, type LudoState } from '@dire-bet/engines/ludo';
 import { applyPokerAction, botPokerAction, initTexasHoldem, legalPokerActions, type Card, type PokerAction, type PokerState, type Suit } from '@dire-bet/engines/poker';
 import type { TranslationKey } from '../i18n';
 import { TraditionalLudoBoard } from './TraditionalLudoBoard';
@@ -29,8 +29,8 @@ export function LudoPractice({ t, onExit, reduceEffects, tutorialMode = false, o
     if (state.turn !== 1 || state.winner !== null) return;
     const timer = window.setTimeout(() => setState((current) => {
       if (current.turn !== 1 || current.winner !== null) return current;
-      if (current.dice === null) return rollLudo(current, Math.floor(Math.random() * 6) + 1);
-      const token = botLudoToken(current);
+      if (current.dice === null) return rollLudo(current, randomLudoFace());
+      const token = chooseLudoMove(current, 'normal');
       return token === null ? current : moveLudo(current, token);
     }), reduceEffects ? 180 : state.dice === null && state.lastEvent !== 'extra-roll' ? 580 : 1050);
     return () => window.clearTimeout(timer);
@@ -105,7 +105,7 @@ export function LudoPractice({ t, onExit, reduceEffects, tutorialMode = false, o
       rollVersion={state.rollVersion}
       color={(state.lastRoller ?? state.turn) === 0 ? 'yellow' : 'red'}
       canRoll={state.turn === 0 && state.dice === null && state.winner === null}
-      onRoll={() => setState((current) => rollLudo(current, Math.floor(Math.random() * 6) + 1))}
+      onRoll={() => setState((current) => rollLudo(current, randomLudoFace()))}
       rollLabel={t('rollDice')}
       statusLabel={statusBanner}
       rightSlot={state.winner !== null ? (

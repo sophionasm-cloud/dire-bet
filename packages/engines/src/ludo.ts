@@ -20,6 +20,35 @@ const TRACK_LENGTH = 52;
 const STARTS: [number, number] = [0, 26];
 const SAFE_TRACK_CELLS = new Set([0, 8, 13, 21, 26, 34, 39, 47]);
 
+/**
+ * Published Ludo dice table. Every seat, human or bot, uses these exact weights.
+ * Stored as integer basis points out of 10,000 so the split is exact.
+ */
+export const LUDO_DICE_WEIGHTS = [1_375, 2_250, 1_375, 1_375, 1_375, 2_250] as const;
+export const LUDO_DICE_TOTAL_WEIGHT = 10_000;
+
+/** Map a weight in [0, 10,000) to the face that owns that slice. */
+export function ludoFaceForWeight(weight: number): number {
+  if (!Number.isInteger(weight) || weight < 0 || weight >= LUDO_DICE_TOTAL_WEIGHT) {
+    throw new Error('Dice weight is out of range.');
+  }
+  let cumulative = 0;
+  for (let index = 0; index < LUDO_DICE_WEIGHTS.length; index++) {
+    cumulative += LUDO_DICE_WEIGHTS[index];
+    if (weight < cumulative) return index + 1;
+  }
+  return LUDO_DICE_WEIGHTS.length;
+}
+
+/**
+ * Published-odds roll for offline practice. Online matches use the worker's
+ * `secureLudoFace()`, which applies the same table with a cryptographic source.
+ */
+export function randomLudoFace(rng: () => number = Math.random): number {
+  const value = Math.min(0.999999999, Math.max(0, rng()));
+  return ludoFaceForWeight(Math.floor(value * LUDO_DICE_TOTAL_WEIGHT));
+}
+
 export function initLudo(firstPlayer: LudoPlayer = 0, crownTarget: 1 | 2 | 4 = 4): LudoState {
   if (![1, 2, 4].includes(crownTarget)) throw new Error('Ludo crown target must be 1, 2, or 4.');
   return { tokens: [[-1, -1, -1, -1], [-1, -1, -1, -1]], turn: firstPlayer, crownTarget, dice: null, lastDice: null, lastRoller: null, rollVersion: 0, consecutiveSixes: 0, winner: null, lastEvent: null, lastMove: null };
@@ -210,6 +239,41 @@ export function rankLudoMoves(
   return legalLudoActions(state)
     .map((token) => evaluateLudoMove(state, token, difficulty))
     .sort((a, b) => b.score - a.score || a.token - b.token);
+}
+
+/**
+ * How often each level takes the top-ranked move. The rest of the time it settles
+ * for a plausible alternative, the way a human opponent does. Both levels read the
+ * same public board; advanced is simply more consistent.
+ */
+export const LUDO_MOVE_ACCURACY: Record<LudoDifficulty, number> = { normal: 62, advanced: 68 };
+
+/**
+ * Pick a legal move with human-like consistency: usually the best available move,
+ * otherwise the second-best or a lower-ranked legal option. Never invents a move
+ * or reads anything a human could not see.
+ */
+export function chooseLudoMove(
+  state: LudoState,
+  difficulty: LudoDifficulty = 'normal',
+  rng: () => number = Math.random,
+): number | null {
+  // Use the full tactical ranking for both levels. The difficulty is expressed as
+  // consistency, so the normal bot is weaker without playing a different game.
+  const ranked = rankLudoMoves(state, 'advanced');
+  if (!ranked.length) return null;
+  if (ranked.length === 1 || rng() * 100 < LUDO_MOVE_ACCURACY[difficulty]) return ranked[0].token;
+
+  // Fall back to the remaining ranked moves, biased toward the second-best.
+  const rest = ranked.slice(1);
+  const weights = rest.map((_, index) => 0.3 ** index);
+  const total = weights.reduce((sum, weight) => sum + weight, 0);
+  let roll = rng() * total;
+  for (let index = 0; index < rest.length; index++) {
+    roll -= weights[index];
+    if (roll <= 0) return rest[index].token;
+  }
+  return rest[rest.length - 1].token;
 }
 
 /** Score a legal token choice with the full tactical evaluation. */

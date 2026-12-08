@@ -1,5 +1,5 @@
 import { botCheckerMove, legalCheckerMoves, type CheckersState } from '@dire-bet/engines/checkers';
-import { rankLudoMoves, type LudoDifficulty, type LudoState } from '@dire-bet/engines/ludo';
+import { chooseLudoMove, type LudoDifficulty, type LudoState } from '@dire-bet/engines/ludo';
 import { botMove, legalActions, type XOState } from '@dire-bet/engines/xo';
 
 export type PracticeGame = 'ludo' | 'checkers' | 'xo';
@@ -170,13 +170,10 @@ export function choosePracticeAction(
     if (ludo.winner !== null) return null;
     if (ludo.dice === null) return { type: 'roll' };
     const mirrored = mirrorLudo(ludo, seat);
-    const ranked = rankLudoMoves(mirrored, difficulty);
-    if (!ranked.length) return null;
-    // Normal plays the best move most of the time but sometimes settles for a
-    // plausible one. Advanced always takes the highest-ranked move.
-    const accuracy = difficulty === 'advanced' ? 100 : 72;
-    const token = pickBest(ranked[0].token, ranked.map((move) => move.token), accuracy);
-    return token === null || token === undefined ? null : { type: 'move', token };
+    // Same dice, human-like consistency: usually the best move, sometimes a
+    // plausible alternative. Advanced reads the board better, not perfectly.
+    const token = chooseLudoMove(mirrored, difficulty, random);
+    return token === null ? null : { type: 'move', token };
   }
   if (game === 'checkers') {
     const checkers = state as CheckersState;

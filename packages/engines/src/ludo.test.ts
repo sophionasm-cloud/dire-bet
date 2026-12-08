@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bestLudoToken, initLudo, legalLudoActions, LUDO_HOME, moveLudo, rankLudoMoves, rollLudo } from './ludo';
+import { bestLudoToken, chooseLudoMove, initLudo, legalLudoActions, LUDO_DICE_WEIGHTS, LUDO_HOME, LUDO_MOVE_ACCURACY, moveLudo, randomLudoFace, rankLudoMoves, rollLudo } from './ludo';
 
 describe('Ludo rules', () => {
   it('requires a six to leave base and grants an extra roll', () => {
@@ -109,7 +109,57 @@ describe('Ludo rules', () => {
 });
 
 describe('Ludo bot difficulty', () => {
-  it('lets the advanced bot escape a threat while the normal bot just advances', () => {
+  it('uses the published dice table for offline practice rolls too', () => {
+    expect([...LUDO_DICE_WEIGHTS]).toEqual([1_375, 2_250, 1_375, 1_375, 1_375, 2_250]);
+    expect(randomLudoFace(() => 0)).toBe(1);
+    expect(randomLudoFace(() => 0.1374)).toBe(1);
+    expect(randomLudoFace(() => 0.1375)).toBe(2);
+    expect(randomLudoFace(() => 0.3624)).toBe(2);
+    expect(randomLudoFace(() => 0.3625)).toBe(3);
+    expect(randomLudoFace(() => 0.999999999)).toBe(6);
+  });
+
+  it('plays the top move most of the time and a ranked alternative when it slips', () => {
+    const state = {
+      ...initLudo(0, 1),
+      tokens: [[27, 7, -1, -1], [2, -1, -1, -1]] as [number[], number[]],
+      dice: 1,
+    };
+    const advanced = rankLudoMoves(state, 'advanced');
+    expect(chooseLudoMove(state, 'advanced', () => 0)).toBe(advanced[0].token);
+
+    let calls = 0;
+    const slipped = () => calls++ === 0 ? 0.99 : 0;
+    expect(chooseLudoMove(state, 'advanced', slipped)).toBe(advanced[1].token);
+    expect(LUDO_MOVE_ACCURACY.advanced).toBeLessThan(100);
+    expect(LUDO_MOVE_ACCURACY.advanced).toBeGreaterThan(LUDO_MOVE_ACCURACY.normal);
+  });
+
+  it('stays near its human-like accuracy over many decisions', () => {
+    const state = {
+      ...initLudo(0, 4),
+      tokens: [[10, 40, -1, -1], [30, -1, -1, -1]] as [number[], number[]],
+      dice: 1,
+    };
+    let seed = 123_456_789;
+    const rng = () => {
+      seed = (seed * 1_664_525 + 1_013_904_223) % 0x1_0000_0000;
+      return seed / 0x1_0000_0000;
+    };
+    const decisions = 2_000;
+    let advancedTop = 0;
+    let normalTop = 0;
+    for (let index = 0; index < decisions; index++) {
+      if (chooseLudoMove(state, 'advanced', rng) === rankLudoMoves(state, 'advanced')[0].token) advancedTop++;
+      if (chooseLudoMove(state, 'normal', rng) === rankLudoMoves(state, 'advanced')[0].token) normalTop++;
+    }
+    expect(advancedTop / decisions).toBeGreaterThan(0.66);
+    expect(advancedTop / decisions).toBeLessThan(0.70);
+    expect(normalTop / decisions).toBeGreaterThan(0.60);
+    expect(normalTop / decisions).toBeLessThan(0.64);
+  });
+
+  it('ranks the tactical escape above progress at the advanced level', () => {
     // Player 1 sits on track cell 4, six behind player 0's token on cell 10.
     // Moving that token to cell 11 leaves the danger zone; token 1 is simply further along.
     const state = {
