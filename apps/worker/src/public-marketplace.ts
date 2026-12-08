@@ -944,12 +944,13 @@ export class Matchmaker {
   private playerCounts(): Record<string, number> {
     const now = Date.now();
     const graceStart = now - 45_000;
+    // House bots are seated like ordinary players, so they count toward the lobby's
+    // live-player totals. Otherwise a busy bot lobby would still read as empty.
     const rows = this.state.storage.sql.exec<{ game_id: string; players: number }>(
       `SELECT r.game_id, COUNT(DISTINCT p.user_id) AS players
        FROM public_room_players p JOIN public_rooms r ON r.id = p.room_id
        WHERE ((r.status = 'WAITING' AND r.game_ready = 1 AND r.expires_at > ?)
           OR r.status IN ('FULL', 'STARTING', 'IN_PROGRESS', 'SETTLING'))
-         AND p.user_id < 900000
          AND (p.disconnected_at IS NULL OR p.disconnected_at >= ?)
        GROUP BY r.game_id`,
       now, graceStart,
