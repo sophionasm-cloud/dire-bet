@@ -139,6 +139,32 @@ function attackCount(tokens: [number[], number[]], player: LudoPlayer, position:
 
 export type LudoDifficulty = 'normal' | 'advanced';
 
+/**
+ * Public bot tiers. The tier is shown in the lobby and decides both how deeply the
+ * bot reads the board and how often it settles for a lower-ranked move.
+ */
+export type LudoTier = 'easy' | 'medium' | 'hard';
+
+export const LUDO_TIERS: readonly LudoTier[] = ['easy', 'medium', 'hard'];
+
+export function isLudoTier(value: unknown): value is LudoTier {
+  return value === 'easy' || value === 'medium' || value === 'hard';
+}
+
+/**
+ * How often each tier takes its top-ranked move, which evaluator it reads, and the
+ * advertised five-game target. The dice never change between tiers: every seat still
+ * uses the same published table. Easy reads a simpler board, medium/hard read the full
+ * public board, and hard is simply the most consistent of the three.
+ */
+export const LUDO_MOVE_ACCURACY: Record<LudoTier, number> = { easy: 60, medium: 68, hard: 84 };
+export const LUDO_TIER_DIFFICULTY: Record<LudoTier, LudoDifficulty> = {
+  easy: 'normal',
+  medium: 'advanced',
+  hard: 'advanced',
+};
+export const LUDO_TIER_WINS: Record<LudoTier, number> = { easy: 2, medium: 3, hard: 4 };
+
 export type LudoMoveEvaluation = {
   token: number;
   score: number;
@@ -242,27 +268,18 @@ export function rankLudoMoves(
 }
 
 /**
- * How often each level takes the top-ranked move. The rest of the time it settles
- * for a plausible alternative, the way a human opponent does. Both levels read the
- * same public board; advanced is simply more consistent.
- */
-export const LUDO_MOVE_ACCURACY: Record<LudoDifficulty, number> = { normal: 62, advanced: 68 };
-
-/**
  * Pick a legal move with human-like consistency: usually the best available move,
  * otherwise the second-best or a lower-ranked legal option. Never invents a move
  * or reads anything a human could not see.
  */
 export function chooseLudoMove(
   state: LudoState,
-  difficulty: LudoDifficulty = 'normal',
+  tier: LudoTier = 'medium',
   rng: () => number = Math.random,
 ): number | null {
-  // Use the full tactical ranking for both levels. The difficulty is expressed as
-  // consistency, so the normal bot is weaker without playing a different game.
-  const ranked = rankLudoMoves(state, 'advanced');
+  const ranked = rankLudoMoves(state, LUDO_TIER_DIFFICULTY[tier]);
   if (!ranked.length) return null;
-  if (ranked.length === 1 || rng() * 100 < LUDO_MOVE_ACCURACY[difficulty]) return ranked[0].token;
+  if (ranked.length === 1 || rng() * 100 < LUDO_MOVE_ACCURACY[tier]) return ranked[0].token;
 
   // Fall back to the remaining ranked moves, biased toward the second-best.
   const rest = ranked.slice(1);

@@ -7,7 +7,8 @@ import {
   choosePracticeAction,
   DEFAULT_PRACTICE_BOT_SETTINGS,
   LUDO_HOUSE_PLAYERS,
-  ludoDifficultyForStake,
+  ludoTierForBot,
+  ludoTierForStake,
   parsePracticeBotSettings,
   planOrganicLudoTables,
   PRACTICE_DAILY_TABLE_BUDGET,
@@ -152,27 +153,38 @@ describe('practice bot move selection', () => {
       expect([1, 2, 4]).toContain(room.crownTarget);
       expect(['yellow', 'blue', 'green', 'red']).toContain(room.player0Color);
       expect(room.waitSeconds).toBe(90);
+      expect(room.tier).toBe(ludoTierForBot(room.botId));
     }
     expect(new Set(planned.map((r) => r.botId)).size).toBe(planned.length);
   });
 
-  it('only raises bot difficulty above a 50 Birr stake', () => {
-    expect(ADVANCED_LUDO_STAKE).toBe(50);
-    expect(ludoDifficultyForStake(30)).toBe('normal');
-    expect(ludoDifficultyForStake(50)).toBe('normal');
-    expect(ludoDifficultyForStake(51)).toBe('advanced');
-    expect(ludoDifficultyForStake(1000)).toBe('advanced');
-    expect(ludoDifficultyForStake(0)).toBe('normal');
-    expect(ludoDifficultyForStake(undefined)).toBe('normal');
-    expect(ludoDifficultyForStake(null)).toBe('normal');
+  it('assigns the requested lobby ladder: first medium, second easy, third hard', () => {
+    expect(ludoTierForBot(900001)).toBe('medium');
+    expect(ludoTierForBot(900002)).toBe('easy');
+    expect(ludoTierForBot(900003)).toBe('hard');
+    expect(ludoTierForBot(900004)).toBe('medium');
+    expect(ludoTierForBot(900005)).toBe('easy');
+    expect(ludoTierForBot(900006)).toBe('hard');
+    expect(ludoTierForBot(null)).toBe('medium');
   });
 
-  it('returns a legal move on every advanced Ludo turn', () => {
+  it('keeps the stake fallback neutral while tiers drive new house tables', () => {
+    expect(ADVANCED_LUDO_STAKE).toBe(50);
+    expect(ludoTierForStake(30)).toBe('medium');
+    expect(ludoTierForStake(50)).toBe('medium');
+    expect(ludoTierForStake(51)).toBe('hard');
+    expect(ludoTierForStake(1000)).toBe('hard');
+    expect(ludoTierForStake(0)).toBe('medium');
+    expect(ludoTierForStake(undefined)).toBe('medium');
+    expect(ludoTierForStake(null)).toBe('medium');
+  });
+
+  it('returns a legal move on every hard Ludo turn', () => {
     // Seat 0 token 0 sits on step 27 and captures the opponent on step 2 with a 1.
     const state: LudoState = { ...initLudo(0, 1), tokens: [[27, 7, -1, -1], [2, -1, -1, -1]], dice: 1 };
     const legal = legalLudoActions(state);
     for (let attempt = 0; attempt < 25; attempt++) {
-      const action = choosePracticeAction('ludo', state, 0, 85, 'advanced');
+      const action = choosePracticeAction('ludo', state, 0, 85, 'hard');
       expect(action?.type).toBe('move');
       if (action?.type !== 'move' || !('token' in action)) throw new Error('Expected a Ludo token move.');
       expect(legal).toContain(action.token);

@@ -1,6 +1,6 @@
 import { PUBLIC_GAMES, TelegramAuthRequestSchema, parseTransactionSms, type GameId } from '@dire-bet/shared';
 import { applyXO, initXO, type Mark, type XOState } from '@dire-bet/engines/xo';
-import { bestLudoToken, initLudo, moveLudo, rollLudo, type LudoState } from '@dire-bet/engines/ludo';
+import { bestLudoToken, initLudo, moveLudo, rollLudo, type LudoState, type LudoTier } from '@dire-bet/engines/ludo';
 import { applyCheckerMove, newCheckersGame, type CheckersState } from '@dire-bet/engines/checkers';
 import { applyPokerAction, initTexasHoldem, viewPoker, type PokerAction, type PokerState } from '@dire-bet/engines/poker';
 import { Matchmaker } from './public-marketplace';
@@ -14,7 +14,7 @@ import { answerDepositCallback, depositDecisionText, editDepositMessage, notifyM
 import { normalizeReference } from './receipt-parser';
 import { CONTENT_KINDS, contentView, parseContentInput, type ContentKind, type ContentRow } from './content';
 import { STAFF_PERMISSIONS, loadStaffActor, normalizeStaffPermissions, parseStaffPermissions, staffHasPermission, staffIsAdmin, type StaffActor } from './staff';
-import { choosePracticeAction, DEFAULT_PRACTICE_BOT_SETTINGS, ludoDifficultyForStake, ludoHousePlayer, type PracticeAction } from './practice-bots';
+import { choosePracticeAction, DEFAULT_PRACTICE_BOT_SETTINGS, ludoHousePlayer, ludoTierForBot, type PracticeAction } from './practice-bots';
 import { secureLudoFace } from './ludo-dice';
 export { moneyActivationRecorded } from './activation';
 
@@ -55,7 +55,7 @@ type RoomGame = 'xo' | 'ludo' | 'checkers' | 'poker';
 type RoomState = XOState | LudoState | CheckersState | PokerState;
 type RoomPlayer = { id: number; name: string; mark: Mark | null; online: boolean };
 type RoomTerminal = { winner: number | 'draw'; reason: 'resign' | 'draw' | 'timeout' };
-type BotProfile = { id: number; name: string; skill: number; delayMinMs: number; delayMaxMs: number };
+type BotProfile = { id: number; name: string; skill: number; delayMinMs: number; delayMaxMs: number; tier?: LudoTier };
 type StoredRoom = { code: string; gameId: RoomGame; hostId: number; status: 'waiting' | 'active' | 'finished' | 'cancelled'; players: RoomPlayer[]; game: RoomState; matchId: string | null; sequence: number; expiresAt: number; publicRoomId?: string; publicRoomOptions?: Record<string, unknown>; entryCredits?: number; terminal?: RoomTerminal; drawOfferBy?: number; turnDeadline?: number; timeoutRecorded?: boolean; reconnectDeadline?: number; isPractice?: boolean; botId?: number; botProfile?: BotProfile; botTurnAt?: number; autoPlayed?: { seat: number; dice: number | null; token: number | null } };
 type RoomTicket = { userId: number; displayName: string; code: string; expiresAt: number };
 
@@ -3098,8 +3098,11 @@ export class GameRoom {
       if (typeof input.code !== 'string' || (input.gameId !== 'xo' && input.gameId !== 'ludo' && input.gameId !== 'checkers' && input.gameId !== 'poker') || !Number.isSafeInteger(input.userId) || typeof input.displayName !== 'string' || !Number.isSafeInteger(input.expiresAt)) return json({ error: 'Invalid room request.' }, 400);
       const publicRoomOptions = input.publicRoomOptions && typeof input.publicRoomOptions === 'object' ? input.publicRoomOptions as Record<string, unknown> : undefined;
       const rawProfile = input.botProfile && typeof input.botProfile === 'object' ? input.botProfile as Record<string, unknown> : null;
+      const profileTier: LudoTier | undefined = rawProfile?.tier === 'easy' || rawProfile?.tier === 'medium' || rawProfile?.tier === 'hard'
+        ? rawProfile.tier
+        : undefined;
       const botProfile: BotProfile | undefined = rawProfile && Number.isSafeInteger(rawProfile.id) && typeof rawProfile.name === 'string' && Number.isSafeInteger(rawProfile.skill) && Number.isSafeInteger(rawProfile.delayMinMs) && Number.isSafeInteger(rawProfile.delayMaxMs)
-        ? { id: rawProfile.id as number, name: (rawProfile.name as string).slice(0, 32), skill: Math.max(0, Math.min(100, rawProfile.skill as number)), delayMinMs: rawProfile.delayMinMs as number, delayMaxMs: rawProfile.delayMaxMs as number }
+        ? { id: rawProfile.id as number, name: (rawProfile.name as string).slice(0, 32), skill: Math.max(0, Math.min(100, rawProfile.skill as number)), delayMinMs: rawProfile.delayMinMs as number, delayMaxMs: rawProfile.delayMaxMs as number, ...(profileTier ? { tier: profileTier } : {}) }
         : undefined;
       const isPractice = input.isPractice === true && Number.isSafeInteger(input.botId) && (input.botId as number) > 0 && Boolean(botProfile);
       const room: StoredRoom = { code: input.code, gameId: input.gameId, hostId: input.userId as number, status: 'waiting', players: [{ id: input.userId as number, name: input.displayName.slice(0, 32), mark: null, online: isPractice }], game: createGame(input.gameId, publicRoomOptions), matchId: null, sequence: 0, expiresAt: input.expiresAt as number,
@@ -3312,7 +3315,7 @@ export class GameRoom {
       room.game,
       seat as 0 | 1,
       room.botProfile?.skill ?? DEFAULT_PRACTICE_BOT_SETTINGS.skill,
-      ludoDifficultyForStake(room.entryCredits),
+      room.botProfile?.tier ?? ludoTierForBot(room.botId),
     );
     if (!action) { room.botTurnAt = undefined; await this.state.storage.put('room', room); return false; }
     const previous = { game: room.game, status: room.status, terminal: room.terminal, turnDeadline: room.turnDeadline, timeoutRecorded: room.timeoutRecorded, sequence: room.sequence, botTurnAt: room.botTurnAt, autoPlayed: room.autoPlayed };

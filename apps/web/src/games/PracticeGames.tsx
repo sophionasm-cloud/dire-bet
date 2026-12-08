@@ -30,7 +30,7 @@ export function LudoPractice({ t, onExit, reduceEffects, tutorialMode = false, o
     const timer = window.setTimeout(() => setState((current) => {
       if (current.turn !== 1 || current.winner !== null) return current;
       if (current.dice === null) return rollLudo(current, randomLudoFace());
-      const token = chooseLudoMove(current, 'normal');
+      const token = chooseLudoMove(current, 'medium');
       return token === null ? current : moveLudo(current, token);
     }), reduceEffects ? 180 : state.dice === null && state.lastEvent !== 'extra-roll' ? 580 : 1050);
     return () => window.clearTimeout(timer);

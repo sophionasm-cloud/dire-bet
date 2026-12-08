@@ -1,19 +1,19 @@
 import { botCheckerMove, legalCheckerMoves, type CheckersState } from '@dire-bet/engines/checkers';
-import { chooseLudoMove, type LudoDifficulty, type LudoState } from '@dire-bet/engines/ludo';
+import { chooseLudoMove, type LudoState, type LudoTier } from '@dire-bet/engines/ludo';
 import { botMove, legalActions, type XOState } from '@dire-bet/engines/xo';
 
 export type PracticeGame = 'ludo' | 'checkers' | 'xo';
 
-export type { LudoDifficulty };
+export type { LudoTier };
 
 /**
- * Stakes above this trigger the advanced Ludo bot. A bet of exactly 50 Birr, or any
- * lower bet, keeps the normal opponent. The dice do not change with the stake.
+ * Legacy stake fallback for tables that do not carry an assigned tier yet. New house
+ * tables always carry their bot tier, and the dice never change with the stake.
  */
 export const ADVANCED_LUDO_STAKE = 50;
 
-export function ludoDifficultyForStake(stake: number | null | undefined): LudoDifficulty {
-  return typeof stake === 'number' && stake > ADVANCED_LUDO_STAKE ? 'advanced' : 'normal';
+export function ludoTierForStake(stake: number | null | undefined): LudoTier {
+  return typeof stake === 'number' && stake > ADVANCED_LUDO_STAKE ? 'hard' : 'medium';
 }
 
 export type PracticeBotSettings = {
@@ -56,6 +56,20 @@ export const LUDO_HOUSE_PLAYERS: LudoHousePlayer[] = [
 
 export function ludoHousePlayer(id: number): LudoHousePlayer | null {
   return LUDO_HOUSE_PLAYERS.find((player) => player.id === id) || null;
+}
+
+/**
+ * Lobby order requested for the house roster: first medium, second easy, third hard,
+ * then repeat. The tier follows the bot identity, so a table keeps the same label when
+ * it is recycled and users can learn which opponent they are facing.
+ */
+export const LUDO_TIER_CYCLE: readonly LudoTier[] = ['medium', 'easy', 'hard'];
+
+export function ludoTierForBot(botId: number | null | undefined): LudoTier {
+  if (typeof botId !== 'number' || !Number.isSafeInteger(botId)) return 'medium';
+  const index = LUDO_HOUSE_PLAYERS.findIndex((player) => player.id === botId);
+  if (index >= 0) return LUDO_TIER_CYCLE[index % LUDO_TIER_CYCLE.length];
+  return LUDO_TIER_CYCLE[Math.abs(botId) % LUDO_TIER_CYCLE.length];
 }
 
 export const DEFAULT_PRACTICE_BOT_SETTINGS: PracticeBotSettings = {
@@ -163,16 +177,16 @@ export function choosePracticeAction(
   state: unknown,
   seat: 0 | 1,
   skill: number,
-  difficulty: LudoDifficulty = 'normal',
+  tier: LudoTier = 'medium',
 ): PracticeAction | null {
   if (game === 'ludo') {
     const ludo = state as LudoState;
     if (ludo.winner !== null) return null;
     if (ludo.dice === null) return { type: 'roll' };
     const mirrored = mirrorLudo(ludo, seat);
-    // Same dice, human-like consistency: usually the best move, sometimes a
-    // plausible alternative. Advanced reads the board better, not perfectly.
-    const token = chooseLudoMove(mirrored, difficulty, random);
+    // All tiers use the same published dice and only see the public board. The tier
+    // changes how consistently the bot picks its best-ranked move.
+    const token = chooseLudoMove(mirrored, tier, random);
     return token === null ? null : { type: 'move', token };
   }
   if (game === 'checkers') {
@@ -196,6 +210,7 @@ export function choosePracticeAction(
 
 export type PlannedLudoTable = {
   botId: number;
+  tier: LudoTier;
   amount: number;
   entryKind: 'standard' | 'custom';
   crownTarget: 1 | 2 | 4;
@@ -280,7 +295,7 @@ export function planOrganicLudoTables(input: {
     const crownTarget = pickFrom(LUDO_CROWN_WEIGHTS, rng);
     const player0Color = pickFrom(LUDO_COLORS, rng);
 
-    planned.push({ botId, amount, entryKind, crownTarget, player0Color, waitSeconds });
+    planned.push({ botId, tier: ludoTierForBot(botId), amount, entryKind, crownTarget, player0Color, waitSeconds });
   }
   return planned;
 }

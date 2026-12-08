@@ -13,9 +13,12 @@ import {
   type MarketplaceSettings,
 } from './marketplace';
 import { moneyActivationRecorded, moneyEligibilityError, type ActivationEnv } from './activation';
+import { isLudoTier, type LudoTier } from '@dire-bet/engines/ludo';
 import {
   DEFAULT_PRACTICE_BOT_SETTINGS,
   ludoHousePlayer,
+  ludoTierForBot,
+  ludoTierForStake,
   parsePracticeBotSettings,
   planOrganicLudoTables,
   practiceBudgetRemaining,
@@ -41,7 +44,7 @@ type MarketRoom = {
   poolCredits: number; payoutCredits: number;
   mode: string; options: Record<string, unknown>; status: PublicStatus; createdAt: number; expiresAt: number;
   matchId: string | null; winner: number | null; walletKind: 'demo' | 'real' | 'free'; viewerSeat?: number; viewerIsCreator?: boolean;
-  isPractice: boolean; practiceSkill: number;
+  isPractice: boolean; practiceSkill: number; practiceTier?: LudoTier;
 };
 
 const alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -391,7 +394,7 @@ export class Matchmaker {
           idempotencyKey,
         });
         await this.createRoom(new Request('https://market/create-practice', { method: 'POST', headers: { 'content-type': 'application/json' }, body }), {
-          botId: plan.botId, botName: displayName, settings, waitSeconds: plan.waitSeconds,
+          botId: plan.botId, botName: displayName, settings, waitSeconds: plan.waitSeconds, tier: plan.tier,
         });
       }
       return;
@@ -476,7 +479,7 @@ export class Matchmaker {
     return this.creditWallet(userId, amountSantim, 'refund', `room-refund:${holdKey}`, reference, walletKind);
   }
 
-  private async createRoom(request: Request, practice?: { botId: number; botName: string; settings: PracticeBotSettings; waitSeconds?: number }): Promise<Response> {
+  private async createRoom(request: Request, practice?: { botId: number; botName: string; settings: PracticeBotSettings; waitSeconds?: number; tier?: LudoTier }): Promise<Response> {
     const raw = await request.json().catch(() => null);
     const input = raw as {
       gameId?: unknown; userId?: unknown; displayName?: unknown; entry?: unknown;
@@ -487,6 +490,9 @@ export class Matchmaker {
     if (typeof input.idempotencyKey !== 'string' || !/^[A-Za-z0-9_-]{12,80}$/.test(input.idempotencyKey)) return reply({ error: 'Room request key is invalid.' }, 400);
     const options = safeOptions(input.gameId, input.options);
     if (!options) return reply({ error: 'Those game settings are not supported.' }, 400);
+    // The practice tier is assigned by the server from the bot identity, never by the
+    // client, and is stored with the room so the lobby can label the table.
+    if (practice?.tier && input.gameId === 'ludo') options.practiceTier = practice.tier;
     const settings = this.settings();
     const entryAmount = practice ? (input.entry as { kind?: unknown; amount?: unknown })?.amount : parseEntryChoice(input.entry, settings);
     if (!Number.isSafeInteger(entryAmount) || (entryAmount as number) < 0) return reply({ error: 'Choose free play or an available ETB entry amount.' }, 400);
@@ -555,7 +561,7 @@ export class Matchmaker {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ code: room.code, gameId: room.game_id, userId, displayName, expiresAt,
           publicRoomId: room.id, publicRoomOptions: options, entryCredits: amount,
-          ...(practice ? { isPractice: true, botId: practice.botId, botProfile: { id: practice.botId, name: displayName, skill: practice.settings.skill, delayMinMs: practice.settings.turnDelayMinMs, delayMaxMs: practice.settings.turnDelayMaxMs } } : {}) }),
+          ...(practice ? { isPractice: true, botId: practice.botId, botProfile: { id: practice.botId, name: displayName, skill: practice.settings.skill, delayMinMs: practice.settings.turnDelayMinMs, delayMaxMs: practice.settings.turnDelayMaxMs, ...(practice.tier ? { tier: practice.tier } : {}) } } : {}) }),
       });
       if (!initialized.ok) {
         await this.cancelBySystem(room.id, 'ROOM_SETUP_FAILED');
@@ -996,6 +1002,11 @@ export class Matchmaker {
     const expected = isFundedWalletKind(row.wallet_kind) ? calculateSettlement(row.entry_credits, row.capacity) : { poolTenths: 0, payoutTenths: 0, perWinnerTenths: 0 };
     let options: Record<string, unknown> = {};
     try { options = JSON.parse(row.options_json) as Record<string, unknown>; } catch { /* Keep malformed stored options out of the response. */ }
+    // Rooms created before tiers existed fall back to the bot's roster tier, so the
+    // lobby label is correct immediately without waiting for a table recycle.
+    const practiceTier = row.is_practice === 1 && row.game_id === 'ludo'
+      ? (isLudoTier(options.practiceTier) ? options.practiceTier : row.bot_id ? ludoTierForBot(row.bot_id) : ludoTierForStake(row.entry_credits))
+      : undefined;
     return {
       id: row.id, code: row.code, gameId: row.game_id, creatorName: row.creator_name,
       creatorAvatar: (row.creator_name.trim()[0] || 'P').toUpperCase(),
@@ -1010,6 +1021,7 @@ export class Matchmaker {
       options, status: row.status, createdAt: row.created_at, expiresAt: row.expires_at,
       matchId: row.match_id, winner: row.winner === -1 ? null : row.winner, walletKind: row.wallet_kind,
       isPractice: row.is_practice === 1, practiceSkill: Number(options.practiceSkill) || DEFAULT_PRACTICE_BOT_SETTINGS.skill,
+      ...(practiceTier ? { practiceTier } : {}),
     };
   }
 

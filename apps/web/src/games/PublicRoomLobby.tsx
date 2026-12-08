@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { GameId } from '@dire-bet/shared';
+import { LUDO_TIER_WINS } from '@dire-bet/engines/ludo';
 import type { TranslationKey } from '../i18n';
 import type { MarketplaceRoom, MarketplaceSettings, RoomConfig } from './marketplaceTypes';
 import { PlayerAvatar } from './PlayerAvatar';
@@ -526,15 +527,21 @@ export default function PublicRoomLobby({ gameId, token, t, displayName, avatarU
   </section>;
 }
 
+function PracticeTierBadge({ tier, t }: { tier: MarketplaceRoom['practiceTier']; t: Translator }) {
+  if (!tier) return null;
+  const label = tier === 'easy' ? t('practiceEasy') : tier === 'medium' ? t('practiceMedium') : t('practiceHard');
+  return <span className={`practice-badge practice-tier-badge ${tier}`}>{label} · {LUDO_TIER_WINS[tier]}/5</span>;
+}
+
 function RoomCard({ room, now, busy, canJoin, onJoin, t }: { room: MarketplaceRoom; now: number; busy: boolean; canJoin: boolean; onJoin: () => void; t: Translator }) {
   const seconds = Math.max(0, Math.ceil((room.expiresAt - now) / 1000));
-  // Ludo house tables look like any other room; only XO and Checkers carry the practice labels.
+  // Ludo house tables show their assigned tier. XO and Checkers still carry the BOT tag.
   const labelledPractice = room.isPractice === true && room.gameId !== 'ludo';
   const target = room.options.crownTarget === 1 || room.options.crownTarget === 2 || room.options.crownTarget === 4 ? room.options.crownTarget : 4;
   const pair = room.options.player0Color === 'blue' ? `${t('marketBlue')} vs ${t('marketGreen')}` : room.options.player0Color === 'green' ? t('marketGreenVsBlue') : t('marketYellowVsRed');
   return <article className="public-room-card">
     <div className="market-room-primary"><span className="market-avatar"><PlayerAvatar src={room.creatorAvatarUrl} fallback={room.creatorAvatar} /></span><div className="market-room-player"><strong>{room.creatorName}{labelledPractice && <span className="practice-badge">{t('practiceBotLabel')}</span>}</strong><small>{labelledPractice ? t('practiceRoomCopy') : room.gameId === 'ludo' ? <><span aria-hidden="true">♛</span> {target} · {pair}</> : gameMode(room.gameId)}</small></div><div className="market-room-stake"><strong>{room.entryCredits === 0 ? t('marketFree') : formatCredits(room.entryCredits)}</strong><small>{labelledPractice ? t('practiceSimulatedStakes') : room.entryCredits === 0 ? t('marketNoEntry') : t('marketDemoCredits')}</small></div><div className="market-room-time"><strong>{formatTimeLeft(seconds)}</strong><small>{t('marketTimeLeft')}</small></div><button className="market-join-button" disabled={busy || !canJoin} onClick={onJoin}>{canJoin ? t('joinRoom') : t('marketTelegramRequired')}</button></div>
-    <div className="market-room-details"><span>#{room.code}</span><span>{gameTitle(room.gameId)} · {room.mode}</span><span>{room.playerCount}/{room.capacity} {t('marketPlayersRequired')}</span></div>
+    <div className="market-room-details"><span>#{room.code}</span><span>{gameTitle(room.gameId)} · {room.mode}</span><span>{room.playerCount}/{room.capacity} {t('marketPlayersRequired')}</span>{room.gameId === 'ludo' && room.isPractice && <span className="market-room-tier"><PracticeTierBadge tier={room.practiceTier} t={t} /></span>}</div>
   </article>;
 }
 
@@ -682,7 +689,7 @@ function WaitingRoom({
                 <span className="baron-avatar"><PlayerAvatar src={opponent.avatarUrl} fallback={opponent.avatar || ((opponent.name?.trim()[0] || 'P').toUpperCase())} /></span>
                 <span className="baron-challenger-tag">CHALLENGER</span>
               </div>
-              <strong className="baron-fighter-name">{opponent.name}{room.isPractice && room.gameId !== 'ludo' && <span className="practice-badge">{t('practiceBotLabel')}</span>}</strong>
+              <strong className="baron-fighter-name">{opponent.name}{room.isPractice && room.gameId !== 'ludo' && <span className="practice-badge">{t('practiceBotLabel')}</span>}{room.isPractice && <PracticeTierBadge tier={room.practiceTier} t={t} />}</strong>
               <span className="baron-ready-pill ready">✓ READY</span>
               <div className="baron-fighter-stake">
                 <small>{t('marketPerPlayer')}</small>

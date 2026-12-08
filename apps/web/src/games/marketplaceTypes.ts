@@ -26,6 +26,7 @@ export type MarketplaceRoom = {
   viewerIsCreator?: boolean;
   isPractice?: boolean;
   practiceSkill?: number;
+  practiceTier?: 'easy' | 'medium' | 'hard';
 };
 
 export type MarketplaceSettings = {

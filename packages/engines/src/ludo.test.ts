@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bestLudoToken, chooseLudoMove, initLudo, legalLudoActions, LUDO_DICE_WEIGHTS, LUDO_HOME, LUDO_MOVE_ACCURACY, moveLudo, randomLudoFace, rankLudoMoves, rollLudo } from './ludo';
+import { bestLudoToken, chooseLudoMove, initLudo, legalLudoActions, LUDO_DICE_WEIGHTS, LUDO_HOME, LUDO_MOVE_ACCURACY, LUDO_TIERS, LUDO_TIER_WINS, moveLudo, randomLudoFace, rankLudoMoves, rollLudo } from './ludo';
 
 describe('Ludo rules', () => {
   it('requires a six to leave base and grants an extra roll', () => {
@@ -119,20 +119,26 @@ describe('Ludo bot difficulty', () => {
     expect(randomLudoFace(() => 0.999999999)).toBe(6);
   });
 
+  it('exposes easy, medium and hard as a 2/5, 3/5, 4/5 ladder', () => {
+    expect([...LUDO_TIERS]).toEqual(['easy', 'medium', 'hard']);
+    expect(LUDO_TIER_WINS).toEqual({ easy: 2, medium: 3, hard: 4 });
+    expect(LUDO_MOVE_ACCURACY.easy).toBeLessThan(LUDO_MOVE_ACCURACY.medium);
+    expect(LUDO_MOVE_ACCURACY.medium).toBeLessThan(LUDO_MOVE_ACCURACY.hard);
+  });
+
   it('plays the top move most of the time and a ranked alternative when it slips', () => {
     const state = {
       ...initLudo(0, 1),
       tokens: [[27, 7, -1, -1], [2, -1, -1, -1]] as [number[], number[]],
       dice: 1,
     };
-    const advanced = rankLudoMoves(state, 'advanced');
-    expect(chooseLudoMove(state, 'advanced', () => 0)).toBe(advanced[0].token);
+    const ranked = rankLudoMoves(state, 'advanced');
+    expect(chooseLudoMove(state, 'hard', () => 0)).toBe(ranked[0].token);
 
     let calls = 0;
     const slipped = () => calls++ === 0 ? 0.99 : 0;
-    expect(chooseLudoMove(state, 'advanced', slipped)).toBe(advanced[1].token);
-    expect(LUDO_MOVE_ACCURACY.advanced).toBeLessThan(100);
-    expect(LUDO_MOVE_ACCURACY.advanced).toBeGreaterThan(LUDO_MOVE_ACCURACY.normal);
+    expect(chooseLudoMove(state, 'hard', slipped)).toBe(ranked[1].token);
+    expect(LUDO_MOVE_ACCURACY.hard).toBeLessThan(100);
   });
 
   it('stays near its human-like accuracy over many decisions', () => {
@@ -147,16 +153,23 @@ describe('Ludo bot difficulty', () => {
       return seed / 0x1_0000_0000;
     };
     const decisions = 2_000;
-    let advancedTop = 0;
-    let normalTop = 0;
+    let easyTop = 0;
+    let mediumTop = 0;
+    let hardTop = 0;
+    const easyBest = rankLudoMoves(state, 'normal')[0].token;
+    const mediumBest = rankLudoMoves(state, 'advanced')[0].token;
+    const hardBest = rankLudoMoves(state, 'advanced')[0].token;
     for (let index = 0; index < decisions; index++) {
-      if (chooseLudoMove(state, 'advanced', rng) === rankLudoMoves(state, 'advanced')[0].token) advancedTop++;
-      if (chooseLudoMove(state, 'normal', rng) === rankLudoMoves(state, 'advanced')[0].token) normalTop++;
+      if (chooseLudoMove(state, 'easy', rng) === easyBest) easyTop++;
+      if (chooseLudoMove(state, 'medium', rng) === mediumBest) mediumTop++;
+      if (chooseLudoMove(state, 'hard', rng) === hardBest) hardTop++;
     }
-    expect(advancedTop / decisions).toBeGreaterThan(0.66);
-    expect(advancedTop / decisions).toBeLessThan(0.70);
-    expect(normalTop / decisions).toBeGreaterThan(0.60);
-    expect(normalTop / decisions).toBeLessThan(0.64);
+    expect(easyTop / decisions).toBeGreaterThan(0.56);
+    expect(easyTop / decisions).toBeLessThan(0.64);
+    expect(mediumTop / decisions).toBeGreaterThan(0.64);
+    expect(mediumTop / decisions).toBeLessThan(0.72);
+    expect(hardTop / decisions).toBeGreaterThan(0.81);
+    expect(hardTop / decisions).toBeLessThan(0.87);
   });
 
   it('ranks the tactical escape above progress at the advanced level', () => {
